@@ -10,6 +10,7 @@ from telegram.ext import (
     CommandHandler,
     ChatJoinRequestHandler,
     MessageHandler,
+    CallbackQueryHandler,
     ContextTypes,
     filters,
 )
@@ -21,16 +22,17 @@ logging.basicConfig(level=logging.INFO)
 BOT_TOKEN = os.environ.get("BOT_TOKEN") 
 
 # Multiple Admins Support (All 3 Admins)
-ADMIN_IDS = [5785924075,1781787281]
+ADMIN_IDS = [5785924075, 1781787281]
 
 # MongoDB Atlas URI (Environment variable se uthayega)
 MONGO_URI = os.environ.get("MONGO_URI")
 
 # Source Chat & Message IDs
 SOURCE_CHAT_ID = 5785924075
-VIDEO_MSG_ID = 6       # Tutorial Video
-AUDIO_MSG_ID = 12      # Audio Note
-APK_MSG_ID = 8       # VIP Hack File
+VIDEO_MSG_ID = 6         # Tutorial Video
+APK_MSG_ID = 8           # VIP Hack File
+NEW_POST_MSG_ID = 10     # Nayi Post (Audio se pehle)
+AUDIO_MSG_ID = 12        # Audio Note
 
 REGISTRATION_LINK = "https://www.veergame45.com/#/register?invitationCode=76817249365"
 
@@ -38,6 +40,7 @@ REGISTRATION_LINK = "https://www.veergame45.com/#/register?invitationCode=768172
 EMOJI_VIP = "5001508545976337554"
 EMOJI_REG = "5271604874419647061"
 EMOJI_RECOVERY = "6111716252932119427"
+EMOJI_GIFT = "6069089247980165250"
 # =======================================================
 
 # --- MONGODB SETUP ---
@@ -75,7 +78,7 @@ class SimpleHTTPRequestHandler(BaseHTTPRequestHandler):
         self.end_headers()
     
     def log_message(self, format, *args):
-        return  # Yeh line server ke logs ko clean rakhegi taaki faltu print na ho
+        return  # Server ke logs ko clean rakhega
 
 def run_web_server():
     port = int(os.environ.get("PORT", 8080))
@@ -103,12 +106,11 @@ def styled_button(text, *, style, icon_custom_emoji_id=None, url=None, callback_
 # --- WELCOME MESSAGES SENDER FUNCTION ---
 async def send_welcome_content(context: ContextTypes.DEFAULT_TYPE, user_id: int, first_name: str):
     try:
-        welcome_text = (
-            f"👋🏻 𝐖𝐄𝐋𝐂𝐎𝐌𝐄 {first_name} ❤️‍🔥TO OUR PRIVATE SERVER 🔥\n\n"
-        )
+        # 1. Welcome Text
+        welcome_text = f"👋🏻 𝐖𝐄𝐋𝐂𝐎𝐌𝐄 {first_name} ❤️‍🔥TO OUR PRIVATE SERVER 🔥\n\n"
         await context.bot.send_message(chat_id=user_id, text=welcome_text)
 
-        # Video ke sath buttons: VIP Channel (Blue/Primary) aur Registration Link (Green/Success)
+        # 2. Video + VIP/Reg Buttons
         video_keyboard = [
             [styled_button(" VIP CHANNEL", style="primary", icon_custom_emoji_id=EMOJI_VIP, url="https://t.me/+TlBymC-xLIVhYTE9")],
             [styled_button(" REGISTRATION LINK", style="success", icon_custom_emoji_id=EMOJI_REG, url="https://www.veergame45.com/#/register?invitationCode=76817249365")]
@@ -122,16 +124,24 @@ async def send_welcome_content(context: ContextTypes.DEFAULT_TYPE, user_id: int,
             reply_markup=video_reply_markup
         )
 
-        # APK file bina kisi extra custom caption ke direct copy hogi
+        # 3. APK File (Direct copy)
         await context.bot.copy_message(
             chat_id=user_id,
             from_chat_id=SOURCE_CHAT_ID,
             message_id=APK_MSG_ID
         )
 
-        # Audio ke sath DM for loss recovery button (Red/Danger)
+        # 4. Nayi Post (Message ID 10)
+        await context.bot.copy_message(
+            chat_id=user_id,
+            from_chat_id=SOURCE_CHAT_ID,
+            message_id=NEW_POST_MSG_ID
+        )
+
+        # 5. Audio Message + Loss Recovery & Claim Gift Code Buttons
         audio_keyboard = [
-            [styled_button(" DM FOR LOSS RECOVERY", style="danger", icon_custom_emoji_id=EMOJI_RECOVERY, url="https://t.me/traderakhil1")]
+            [styled_button(" DM FOR LOSS RECOVERY", style="danger", icon_custom_emoji_id=EMOJI_RECOVERY, url="https://t.me/traderakhil1")],
+            [styled_button(" CLAIM GIFT CODE", style="success", icon_custom_emoji_id=EMOJI_GIFT, callback_data="claim_gift")]
         ]
         audio_reply_markup = InlineKeyboardMarkup(audio_keyboard)
 
@@ -144,6 +154,14 @@ async def send_welcome_content(context: ContextTypes.DEFAULT_TYPE, user_id: int,
 
     except Exception as e:
         logging.error(f"Could not send welcome content to user {user_id}: {e}")
+
+# --- GIFT CODE BUTTON HANDLER ---
+async def claim_gift_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+    
+    reply_text = "Aapka gift code jaldi hi aapko mil jayega tab tak ke liye hack ka use karke profit banao 🔥❤️‍ol"
+    await query.message.reply_text(reply_text)
 
 # --- JOIN REQUEST HANDLER ---
 async def handle_join_request(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -245,6 +263,7 @@ def main():
     app.add_handler(CommandHandler("stats", stats))
     app.add_handler(CommandHandler("broadcast", broadcast_command))
     app.add_handler(ChatJoinRequestHandler(handle_join_request))
+    app.add_handler(CallbackQueryHandler(claim_gift_callback, pattern="^claim_gift$"))
     app.add_handler(MessageHandler(filters.User(ADMIN_IDS) & ~filters.COMMAND, auto_broadcast))
 
     print("Bot is running...")
