@@ -166,7 +166,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     # Checking if user clicked 'CLAIM GIFT CODE' deep link (/start claim_gift)
     if context.args and context.args[0] == "claim_gift":
-        reply_text = "**Aapka gift code jaldi hi aapko mil jayega tab tak ke liye hack ka use karke profit banao 🔥**"
+        reply_text = "Aapka gift code jaldi hi aapko mil jayega tab tak ke liye hack ka use karke profit banao 🔥"
         await update.message.reply_text(reply_text)
     else:
         # Normal Start / Join Request Flow
