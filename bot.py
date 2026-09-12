@@ -21,17 +21,17 @@ logging.basicConfig(level=logging.INFO)
 # ==================== CONFIGURATION ====================
 BOT_TOKEN = os.environ.get("BOT_TOKEN") 
 
-# Multiple Admins Support (All 3 Admins)
+# Multiple Admins Support
 ADMIN_IDS = [5785924075, 1781787281]
 
-# MongoDB Atlas URI (Environment variable se uthayega)
+# MongoDB Atlas URI
 MONGO_URI = os.environ.get("MONGO_URI")
 
 # Source Chat & Message IDs
 SOURCE_CHAT_ID = 5785924075
 VIDEO_MSG_ID = 6         # Tutorial Video
 APK_MSG_ID = 8           # VIP Hack File
-NEW_POST_MSG_ID = 10     # Nayi Post (Audio se pehle)
+NEW_POST_MSG_ID = 10     # Nayi Post
 AUDIO_MSG_ID = 12        # Audio Note
 
 REGISTRATION_LINK = "https://www.veergame45.com/#/register?invitationCode=76817249365"
@@ -64,7 +64,7 @@ def save_user_to_mongo(user_id, first_name, username):
     except Exception as e:
         logging.error(f"MongoDB Error: {e}")
 
-# --- KEEP-ALIVE WEB SERVER (Fixed for UptimeRobot) ---
+# --- KEEP-ALIVE WEB SERVER ---
 class SimpleHTTPRequestHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(200)
@@ -78,7 +78,7 @@ class SimpleHTTPRequestHandler(BaseHTTPRequestHandler):
         self.end_headers()
     
     def log_message(self, format, *args):
-        return  # Server ke logs ko clean rakhega
+        return
 
 def run_web_server():
     port = int(os.environ.get("PORT", 8080))
@@ -106,14 +106,18 @@ def styled_button(text, *, style, icon_custom_emoji_id=None, url=None, callback_
 # --- WELCOME MESSAGES SENDER FUNCTION ---
 async def send_welcome_content(context: ContextTypes.DEFAULT_TYPE, user_id: int, first_name: str):
     try:
-        # 1. Welcome Text
+        # 1. Dynamic Bot Deep Link Link for Gift Code Button
+        bot_info = await context.bot.get_me()
+        gift_start_link = f"https://t.me/{bot_info.username}?start=claim_gift"
+
+        # 2. Welcome Text
         welcome_text = f"👋🏻 𝐖𝐄𝐋𝐂𝐎𝐌𝐄 {first_name} ❤️‍🔥TO OUR PRIVATE SERVER 🔥\n\n"
         await context.bot.send_message(chat_id=user_id, text=welcome_text)
 
-        # 2. Video + VIP/Reg Buttons
+        # 3. Video + VIP/Reg Buttons
         video_keyboard = [
             [styled_button(" VIP CHANNEL", style="primary", icon_custom_emoji_id=EMOJI_VIP, url="https://t.me/+TlBymC-xLIVhYTE9")],
-            [styled_button(" REGISTRATION LINK", style="success", icon_custom_emoji_id=EMOJI_REG, url="https://www.veergame45.com/#/register?invitationCode=76817249365")]
+            [styled_button(" REGISTRATION LINK", style="success", icon_custom_emoji_id=EMOJI_REG, url=REGISTRATION_LINK)]
         ]
         video_reply_markup = InlineKeyboardMarkup(video_keyboard)
 
@@ -124,24 +128,24 @@ async def send_welcome_content(context: ContextTypes.DEFAULT_TYPE, user_id: int,
             reply_markup=video_reply_markup
         )
 
-        # 3. APK File (Direct copy)
+        # 4. APK File
         await context.bot.copy_message(
             chat_id=user_id,
             from_chat_id=SOURCE_CHAT_ID,
             message_id=APK_MSG_ID
         )
 
-        # 4. Nayi Post (Message ID 10)
+        # 5. Nayi Post (Message ID 10)
         await context.bot.copy_message(
             chat_id=user_id,
             from_chat_id=SOURCE_CHAT_ID,
             message_id=NEW_POST_MSG_ID
         )
 
-        # 5. Audio Message + Loss Recovery & Claim Gift Code Buttons
+        # 6. Audio Message + Loss Recovery & CLAIM GIFT CODE Button (Deep Link)
         audio_keyboard = [
             [styled_button(" DM FOR LOSS RECOVERY", style="danger", icon_custom_emoji_id=EMOJI_RECOVERY, url="https://t.me/traderakhil1")],
-            [styled_button(" CLAIM GIFT CODE", style="success", icon_custom_emoji_id=EMOJI_GIFT, callback_data="claim_gift")]
+            [styled_button(" CLAIM GIFT CODE", style="success", icon_custom_emoji_id=EMOJI_GIFT, url=gift_start_link)]
         ]
         audio_reply_markup = InlineKeyboardMarkup(audio_keyboard)
 
@@ -155,24 +159,23 @@ async def send_welcome_content(context: ContextTypes.DEFAULT_TYPE, user_id: int,
     except Exception as e:
         logging.error(f"Could not send welcome content to user {user_id}: {e}")
 
-# --- GIFT CODE BUTTON HANDLER ---
-async def claim_gift_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    query = update.callback_query
-    await query.answer()
-    
-    reply_text = "Aapka gift code jaldi hi aapko mil jayega tab tak ke liye hack ka use karke profit banao 🔥❤️‍ol"
-    await query.message.reply_text(reply_text)
+# --- START COMMAND ---
+async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user = update.effective_user
+    save_user_to_mongo(user.id, user.first_name, user.username)
+
+    # Checking if user clicked 'CLAIM GIFT CODE' deep link (/start claim_gift)
+    if context.args and context.args[0] == "claim_gift":
+        reply_text = "Aapka gift code jaldi hi aapko mil jayega tab tak ke liye hack ka use karke profit banao 🔥❤️‍🩹"
+        await update.message.reply_text(reply_text)
+    else:
+        # Normal Start / Join Request Flow
+        await send_welcome_content(context, user.id, user.first_name)
 
 # --- JOIN REQUEST HANDLER ---
 async def handle_join_request(update: Update, context: ContextTypes.DEFAULT_TYPE):
     request = update.chat_join_request
     user = request.from_user
-    save_user_to_mongo(user.id, user.first_name, user.username)
-    await send_welcome_content(context, user.id, user.first_name)
-
-# --- START COMMAND ---
-async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    user = update.effective_user
     save_user_to_mongo(user.id, user.first_name, user.username)
     await send_welcome_content(context, user.id, user.first_name)
 
@@ -263,7 +266,6 @@ def main():
     app.add_handler(CommandHandler("stats", stats))
     app.add_handler(CommandHandler("broadcast", broadcast_command))
     app.add_handler(ChatJoinRequestHandler(handle_join_request))
-    app.add_handler(CallbackQueryHandler(claim_gift_callback, pattern="^claim_gift$"))
     app.add_handler(MessageHandler(filters.User(ADMIN_IDS) & ~filters.COMMAND, auto_broadcast))
 
     print("Bot is running...")
