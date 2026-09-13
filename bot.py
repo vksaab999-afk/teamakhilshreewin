@@ -21,7 +21,7 @@ logging.basicConfig(level=logging.INFO)
 # ==================== CONFIGURATION ====================
 BOT_TOKEN = os.environ.get("BOT_TOKEN") 
 
-# Multiple Admins Support
+# Multiple Admins Support (Ensure IDs are integers)
 ADMIN_IDS = [5785924075, 1781787281]
 
 # MongoDB Atlas URI
@@ -51,12 +51,12 @@ users_collection = db["users"]
 def save_user_to_mongo(user_id, first_name, username):
     try:
         users_collection.update_one(
-            {"user_id": user_id},
+            {"user_id": int(user_id)},
             {
                 "$set": {
-                    "user_id": user_id,
-                    "first_name": first_name,
-                    "username": username
+                    "user_id": int(user_id),
+                    "first_name": first_name or "User",
+                    "username": username or ""
                 }
             },
             upsert=True
@@ -179,17 +179,27 @@ async def handle_join_request(update: Update, context: ContextTypes.DEFAULT_TYPE
     save_user_to_mongo(user.id, user.first_name, user.username)
     await send_welcome_content(context, user.id, user.first_name)
 
-# --- BROADCAST LOGIC ---
+# --- FIXED & FAST BROADCAST ENGINE ---
 async def execute_broadcast(message_to_broadcast, context, admin_chat_id):
-    users = list(users_collection.find({"user_id": {"$nin": ADMIN_IDS}}, {"user_id": 1}))
-    total_users = len(users)
+    # Fetch all users
+    all_users = list(users_collection.find({}, {"user_id": 1}))
+    target_users = [u["user_id"] for u in all_users if int(u.get("user_id", 0)) not in ADMIN_IDS]
+    total_users = len(target_users)
 
     if total_users == 0:
-        await context.bot.send_message(chat_id=admin_chat_id, text="⚠️ Database me aur koi user nahi hai!")
+        await context.bot.send_message(chat_id=admin_chat_id, text="⚠️ Broadcast ke liye koi users nahi mile!")
         return
 
-    for u in users:
-        u_id = u["user_id"]
+    status_msg = await context.bot.send_message(
+        chat_id=admin_chat_id, 
+        text=f"🚀 **Broadcast Shuru Ho Gaya Hai!**\nTotal Target Users: `{total_users}`", 
+        parse_mode="Markdown"
+    )
+
+    success_count = 0
+    fail_count = 0
+
+    for u_id in target_users:
         try:
             if message_to_broadcast.text:
                 await context.bot.send_message(chat_id=u_id, text=message_to_broadcast.text, entities=message_to_broadcast.entities)
@@ -204,20 +214,22 @@ async def execute_broadcast(message_to_broadcast, context, admin_chat_id):
             elif message_to_broadcast.document:
                 await context.bot.send_document(chat_id=u_id, document=message_to_broadcast.document.file_id, caption=message_to_broadcast.caption, caption_entities=message_to_broadcast.caption_entities)
             
+            success_count += 1
             await asyncio.sleep(0.04)
         except Exception as e:
+            fail_count += 1
             logging.error(f"Error sending to {u_id}: {e}")
 
     await context.bot.send_message(
         chat_id=admin_chat_id, 
-        text="✅ Broadcast Completed!", 
+        text=f"✅ **Broadcast Completed!**\n\n🎯 Success: `{success_count}`\n⚠️ Blocked/Failed: `{fail_count}`", 
         parse_mode="Markdown"
     )
 
 # --- DIRECT AUTOMATIC BROADCAST ---
 async def auto_broadcast(update: Update, context: ContextTypes.DEFAULT_TYPE):
     msg = update.message
-    if update.effective_user.id not in ADMIN_IDS:
+    if not msg or update.effective_user.id not in ADMIN_IDS:
         return
     if msg.text and msg.text.startswith("/"):
         return
@@ -226,30 +238,40 @@ async def auto_broadcast(update: Update, context: ContextTypes.DEFAULT_TYPE):
 # --- COMMAND BASED BROADCAST ---
 async def broadcast_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     msg = update.message
-    if update.effective_user.id not in ADMIN_IDS:
+    admin_id = update.effective_user.id
+    if admin_id not in ADMIN_IDS:
         return
 
     if msg.reply_to_message:
-        await execute_broadcast(msg.reply_to_message, context, update.effective_user.id)
+        await execute_broadcast(msg.reply_to_message, context, admin_id)
     else:
         text_after_command = msg.text.replace("/broadcast", "").strip()
         if text_after_command:
-            users = list(users_collection.find({"user_id": {"$nin": ADMIN_IDS}}, {"user_id": 1}))
-            for u in users:
+            all_users = list(users_collection.find({}, {"user_id": 1}))
+            target_users = [u["user_id"] for u in all_users if int(u.get("user_id", 0)) not in ADMIN_IDS]
+            
+            for u_id in target_users:
                 try:
-                    await context.bot.send_message(chat_id=u["user_id"], text=text_after_command)
+                    await context.bot.send_message(chat_id=u_id, text=text_after_command)
                     await asyncio.sleep(0.04)
                 except:
                     pass
-            await msg.reply_text("✅ Broadcast Completed!")
+            await msg.reply_text("✅ Broadcast Completed!", parse_mode="Markdown")
         else:
             await msg.reply_text("⚠️ Kripya message ke sath /broadcast likhein ya kisi message par reply karke /broadcast bhejein.")
 
-# --- STATS COMMAND ---
+# --- FIXED STATS COMMAND ---
 async def stats(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if update.effective_user.id in ADMIN_IDS:
-        total_users = users_collection.count_documents({})
-        await update.message.reply_text(f"📊 **Total Users:** `{total_users}`", parse_mode="Markdown")
+    user_id = update.effective_user.id
+    if user_id in ADMIN_IDS:
+        try:
+            total_users = users_collection.count_documents({})
+            await update.message.reply_text(
+                f"📊 **Bot Database Statistics**\n\n👥 **Total Registered Users:** `{total_users}`", 
+                parse_mode="Markdown"
+            )
+        except Exception as e:
+            await update.message.reply_text(f"⚠️ Error fetching stats: {e}")
 
 def main():
     Thread(target=run_web_server, daemon=True).start()
