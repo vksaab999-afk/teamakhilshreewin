@@ -144,7 +144,7 @@ async def send_welcome_content(context: ContextTypes.DEFAULT_TYPE, user_id: int,
 
         # 6. Audio Message + Loss Recovery & CLAIM GIFT CODE Button (Deep Link)
         audio_keyboard = [
-            [styled_button(" DM FOR LOSS RECOVERY", style="danger", icon_custom_emoji_id=EMOJI_RECOVERY, url="https://t.me/traderakhil1")],
+            [styled_button(" DM FOR LOSS RECOVERY", style="danger", icon_custom_emoji_id=EMOJI_RECOVERY, url="https://t.me/m/SzSVH7sANzA1")],
             [styled_button(" CLAIM GIFT CODE", style="success", icon_custom_emoji_id=EMOJI_GIFT, url=gift_start_link)]
         ]
         audio_reply_markup = InlineKeyboardMarkup(audio_keyboard)
