@@ -11,6 +11,7 @@ from telegram.ext import (
     CommandHandler,
     ChatJoinRequestHandler,
     MessageHandler,
+    CallbackQueryHandler,
     ContextTypes,
     filters,
 )
@@ -44,7 +45,11 @@ DEFAULT_CONFIG = {
     "audio_msg_id": 12
 }
 
-REGISTRATION_LINK = "https://maanwin40.com/register?inviteCode=YTRG7BN&from=web"
+DEFAULT_BUTTON_LINKS = {
+    "vip_url": "https://t.me/+TlBymC-xLIVhYTE9",
+    "reg_url": "https://maanwin40.com/register?inviteCode=YTRG7BN&from=web",
+    "recovery_url": "https://t.me/m/SzSVH7sANzA1"
+}
 
 EMOJI_VIP = "5001508545976337554"
 EMOJI_REG = "5271604874419647061"
@@ -58,6 +63,7 @@ try:
     db = mongo_client["telegram_bot_db"]
     users_collection = db["users"]
     config_collection = db["bot_config"]
+    btn_config_collection = db["btn_config"]
     admin_states = db["admin_states"]
     logger.info("MongoDB Initialized Successfully")
 except Exception as e:
@@ -84,14 +90,24 @@ def get_bot_config():
         config = config_collection.find_one({"type": "welcome_config"})
         if not config:
             return DEFAULT_CONFIG
-        
-        # Merge DB config with defaults if any key is missing
         merged = DEFAULT_CONFIG.copy()
         merged.update(config)
         return merged
     except Exception as e:
         logger.error(f"MongoDB Config Fetch Error: {e}")
         return DEFAULT_CONFIG
+
+def get_button_links():
+    try:
+        config = btn_config_collection.find_one({"type": "btn_config"})
+        if not config:
+            return DEFAULT_BUTTON_LINKS
+        merged = DEFAULT_BUTTON_LINKS.copy()
+        merged.update(config)
+        return merged
+    except Exception as e:
+        logger.error(f"MongoDB Button Config Fetch Error: {e}")
+        return DEFAULT_BUTTON_LINKS
 
 # --- KEEP-ALIVE WEB SERVER ---
 class SimpleHTTPRequestHandler(BaseHTTPRequestHandler):
@@ -136,6 +152,7 @@ def styled_button(text, *, style, icon_custom_emoji_id=None, url=None, callback_
 async def send_welcome_content(context: ContextTypes.DEFAULT_TYPE, user_id: int, first_name: str):
     try:
         cfg = get_bot_config()
+        btn_links = get_button_links()
 
         bot_info = await context.bot.get_me()
         gift_start_link = f"https://t.me/{bot_info.username}?start=claim_gift"
@@ -146,8 +163,8 @@ async def send_welcome_content(context: ContextTypes.DEFAULT_TYPE, user_id: int,
 
         # 2. Video Message
         video_keyboard = [
-            [styled_button(" VIP CHANNEL", style="primary", icon_custom_emoji_id=EMOJI_VIP, url="https://t.me/+TlBymC-xLIVhYTE9")],
-            [styled_button(" REGISTRATION LINK", style="success", icon_custom_emoji_id=EMOJI_REG, url=REGISTRATION_LINK)]
+            [styled_button(" VIP CHANNEL", style="primary", icon_custom_emoji_id=EMOJI_VIP, url=btn_links["vip_url"])],
+            [styled_button(" REGISTRATION LINK", style="success", icon_custom_emoji_id=EMOJI_REG, url=btn_links["reg_url"])]
         ]
         await context.bot.copy_message(
             chat_id=user_id,
@@ -172,7 +189,7 @@ async def send_welcome_content(context: ContextTypes.DEFAULT_TYPE, user_id: int,
 
         # 5. Audio Message
         audio_keyboard = [
-            [styled_button(" DM FOR LOSS RECOVERY", style="danger", icon_custom_emoji_id=EMOJI_RECOVERY, url="https://t.me/m/SzSVH7sANzA1")],
+            [styled_button(" DM FOR LOSS RECOVERY", style="danger", icon_custom_emoji_id=EMOJI_RECOVERY, url=btn_links["recovery_url"])],
             [styled_button(" CLAIM GIFT CODE", style="success", icon_custom_emoji_id=EMOJI_GIFT, url=gift_start_link)]
         ]
         await context.bot.copy_message(
@@ -216,6 +233,66 @@ async def cmd_update(update: Update, context: ContextTypes.DEFAULT_TYPE):
     )
     await update.message.reply_text("⚙️ **Welcome Content Update Mode Started!**\n\n**Step 1:** Naya **Video Message** bhejein ya forward karein:\n\n*(Kahi bhi **done** likhne par itna update save ho jayega)*", parse_mode="Markdown")
 
+# --- ADMIN COMMAND: /updatebutton ---
+async def cmd_updatebutton(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user_id = update.effective_user.id
+    if user_id not in ADMIN_IDS:
+        return
+
+    links = get_button_links()
+    keyboard = [
+        [InlineKeyboardButton("1️⃣ VIP Channel Link", callback_data="btn_vip_url")],
+        [InlineKeyboardButton("2️⃣ Registration Link", callback_data="btn_reg_url")],
+        [InlineKeyboardButton("3️⃣ Loss Recovery Link", callback_data="btn_recovery_url")],
+        [InlineKeyboardButton("❌ Cancel", callback_data="btn_cancel")]
+    ]
+    reply_markup = InlineKeyboardMarkup(keyboard)
+
+    await update.message.reply_text(
+        "🔘 **Button Link Update Menu**\n\n"
+        "Jiss button ka Link/CTA change karna hai us par click karein:\n\n"
+        f"• **VIP Channel Link:** `{links['vip_url']}`\n"
+        f"• **Registration Link:** `{links['reg_url']}`\n"
+        f"• **Recovery Link:** `{links['recovery_url']}`",
+        reply_markup=reply_markup,
+        parse_mode="Markdown"
+    )
+
+# --- CALLBACK QUERY HANDLER FOR BUTTON UPDATE ---
+async def handle_button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+    user_id = query.from_user.id
+
+    if user_id not in ADMIN_IDS:
+        return
+
+    data = query.data
+    if data == "btn_cancel":
+        admin_states.delete_one({"admin_id": user_id})
+        await query.edit_message_text("❌ Button update cancel kar diya gaya.")
+        return
+
+    target_key = data.replace("btn_", "")
+    admin_states.update_one(
+        {"admin_id": user_id},
+        {"$set": {"mode": "UPDATE_BTN_FLOW", "target_key": target_key}},
+        upsert=True
+    )
+
+    labels = {
+        "vip_url": "VIP Channel Link",
+        "reg_url": "Registration Link",
+        "recovery_url": "Loss Recovery Link"
+    }
+
+    await query.edit_message_text(
+        f"✏️ **Updating {labels.get(target_key, 'Button Link')}**\n\n"
+        "Kripya naya Link (URL) bhejien:\n"
+        "*(Link bhejne ke baad chat me **done** likhein)*",
+        parse_mode="Markdown"
+    )
+
 # --- ADMIN COMMAND: /cancel ---
 async def cmd_cancel(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user_id = update.effective_user.id
@@ -223,14 +300,13 @@ async def cmd_cancel(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     admin_states.delete_one({"admin_id": user_id})
-    await update.message.reply_text("❌ Update flow cancel kar diya gaya hai.")
+    await update.message.reply_text("❌ Flow cancel kar diya gaya hai.")
 
 # --- SAVE PARTIAL DATA FUNCTION ---
 def save_updates_to_db(temp_data):
     current_cfg = get_bot_config()
     update_dict = {"type": "welcome_config"}
 
-    # Update only what admin provided in temp_data
     update_dict["video_chat_id"] = temp_data.get("video_chat_id", current_cfg.get("video_chat_id", DEFAULT_SOURCE_CHAT_ID))
     update_dict["video_msg_id"] = temp_data.get("video_msg_id", current_cfg.get("video_msg_id", 6))
 
@@ -261,7 +337,41 @@ async def handle_admin_messages(update: Update, context: ContextTypes.DEFAULT_TY
 
     state = admin_states.find_one({"admin_id": user_id})
 
-    # Direct Update Flow by Sending/Forwarding Messages
+    # 1. BUTTON UPDATE FLOW
+    if state and state.get("mode") == "UPDATE_BTN_FLOW":
+        text = msg.text.strip() if msg.text else ""
+        target_key = state.get("target_key")
+
+        if text.lower() == "/cancel":
+            admin_states.delete_one({"admin_id": user_id})
+            await msg.reply_text("❌ Button link update cancel ho gaya.")
+            return
+
+        if text.lower() in ["done", "/done"]:
+            new_url = state.get("new_url")
+            if not new_url:
+                await msg.reply_text("⚠️ Aapne koi naya Link bhejha hi nahi! Flow cancel kar diya gaya.")
+            else:
+                btn_config_collection.update_one(
+                    {"type": "btn_config"},
+                    {"$set": {"type": "btn_config", target_key: new_url}},
+                    upsert=True
+                )
+                await msg.reply_text("🎉 **Buttons Configuration Updated Successfully!**\nAb se naye link ke saath buttons bheje jayenge.")
+            admin_states.delete_one({"admin_id": user_id})
+            return
+
+        if text.startswith("http://") or text.startswith("https://"):
+            admin_states.update_one(
+                {"admin_id": user_id},
+                {"$set": {"new_url": text}}
+            )
+            await msg.reply_text(f"✅ Naya Link Received: `{text}`\n\nIs link ko save karne ke liye **done** likhein.", parse_mode="Markdown")
+        else:
+            await msg.reply_text("⚠️ Kripya valid URL/Link (https://...) bhejein.")
+        return
+
+    # 2. MESSAGE UPDATE FLOW
     if state and state.get("mode") == "UPDATE_FLOW":
         text = msg.text.strip() if msg.text else ""
         step = state.get("step")
@@ -272,13 +382,12 @@ async def handle_admin_messages(update: Update, context: ContextTypes.DEFAULT_TY
             await msg.reply_text("❌ Update cancel ho gaya.")
             return
 
-        # IF ADMIN SAYS DONE OR /DONE AT ANY POINT
         if text.lower() in ["done", "/done"]:
             if not temp_data:
                 await msg.reply_text("⚠️ Aapne abhi tak koi naya message nahi bheja hai! Update cancel kar diya gaya.")
             else:
                 save_updates_to_db(temp_data)
-                await msg.reply_text("🎉 **Update Done!**\nAb aap /start karke test kar sakte hain ki update ho gaya hai ya nahi.")
+                await msg.reply_text("🎉 **Update Done!**\nAb aap /start karke test kar sakte hain.")
             admin_states.delete_one({"admin_id": user_id})
             return
 
@@ -292,7 +401,7 @@ async def handle_admin_messages(update: Update, context: ContextTypes.DEFAULT_TY
                 {"admin_id": user_id},
                 {"$set": {"step": "APK", "temp_data": temp_data}}
             )
-            await msg.reply_text("✅ Video Captured!\n\n**Step 2:** Ab **APK File** Message bhejein ya forward karein:\n*(Aap abhi bhi **done** likh kar sirf video update kar sakte hain)*", parse_mode="Markdown")
+            await msg.reply_text("✅ Video Captured!\n\n**Step 2:** Ab **APK File** Message bhejein ya forward karein:\n*(Aap **done** likh kar sirf video update kar sakte hain)*", parse_mode="Markdown")
             return
 
         elif step == "APK":
@@ -319,13 +428,12 @@ async def handle_admin_messages(update: Update, context: ContextTypes.DEFAULT_TY
             temp_data["audio_chat_id"] = chat_id
             temp_data["audio_msg_id"] = msg_id
             
-            # All 4 collected, auto save
             save_updates_to_db(temp_data)
             admin_states.delete_one({"admin_id": user_id})
             await msg.reply_text("🎉 **Update Done!**\nSaare messages update ho chuke hain! Ab aap /start karke test kar sakte hain.")
             return
 
-    # Normal Broadcast (agar update mode active na ho)
+    # Normal Broadcast
     if not (msg.text and msg.text.startswith("/")):
         await execute_broadcast(msg, context, user_id)
 
@@ -413,8 +521,10 @@ async def run_bot():
     app.add_handler(CommandHandler("stats", stats))
     app.add_handler(CommandHandler("broadcast", broadcast_command))
     app.add_handler(CommandHandler("update", cmd_update))
+    app.add_handler(CommandHandler("updatebutton", cmd_updatebutton))
     app.add_handler(CommandHandler("cancel", cmd_cancel))
     
+    app.add_handler(CallbackQueryHandler(handle_button_callback))
     app.add_handler(ChatJoinRequestHandler(handle_join_request))
     app.add_handler(MessageHandler(filters.User(ADMIN_IDS) & ~filters.COMMAND, handle_admin_messages))
 
