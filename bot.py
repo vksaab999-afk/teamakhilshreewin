@@ -31,6 +31,19 @@ if not BOT_TOKEN or not MONGO_URI:
 
 ADMIN_IDS = [5785924075, 1781787281]
 
+# Default Source Chat & Message IDs (Purana Default Backup)
+DEFAULT_SOURCE_CHAT_ID = 5785924075
+DEFAULT_CONFIG = {
+    "video_chat_id": DEFAULT_SOURCE_CHAT_ID,
+    "video_msg_id": 6,
+    "apk_chat_id": DEFAULT_SOURCE_CHAT_ID,
+    "apk_msg_id": 9214,
+    "new_post_chat_id": DEFAULT_SOURCE_CHAT_ID,
+    "new_post_msg_id": 9212,
+    "audio_chat_id": DEFAULT_SOURCE_CHAT_ID,
+    "audio_msg_id": 12
+}
+
 REGISTRATION_LINK = "https://maanwin40.com/register?inviteCode=YTRG7BN&from=web"
 
 EMOJI_VIP = "5001508545976337554"
@@ -69,10 +82,12 @@ def save_user_to_mongo(user_id: int, first_name: str, username: str):
 def get_bot_config():
     try:
         config = config_collection.find_one({"type": "welcome_config"})
+        if not config:
+            return DEFAULT_CONFIG
         return config
     except Exception as e:
         logger.error(f"MongoDB Config Fetch Error: {e}")
-        return None
+        return DEFAULT_CONFIG
 
 # --- KEEP-ALIVE WEB SERVER ---
 class SimpleHTTPRequestHandler(BaseHTTPRequestHandler):
@@ -117,9 +132,6 @@ def styled_button(text, *, style, icon_custom_emoji_id=None, url=None, callback_
 async def send_welcome_content(context: ContextTypes.DEFAULT_TYPE, user_id: int, first_name: str):
     try:
         cfg = get_bot_config()
-        if not cfg:
-            await context.bot.send_message(chat_id=user_id, text="⚠️ Welcome content setup nahi hai. Admin kripya /update command chalayein.")
-            return
 
         bot_info = await context.bot.get_me()
         gift_start_link = f"https://t.me/{bot_info.username}?start=claim_gift"
@@ -135,23 +147,23 @@ async def send_welcome_content(context: ContextTypes.DEFAULT_TYPE, user_id: int,
         ]
         await context.bot.copy_message(
             chat_id=user_id,
-            from_chat_id=cfg["video_chat_id"],
-            message_id=cfg["video_msg_id"],
+            from_chat_id=cfg.get("video_chat_id", DEFAULT_SOURCE_CHAT_ID),
+            message_id=int(cfg.get("video_msg_id", 6)),
             reply_markup=InlineKeyboardMarkup(video_keyboard)
         )
 
         # 3. APK File
         await context.bot.copy_message(
             chat_id=user_id,
-            from_chat_id=cfg["apk_chat_id"],
-            message_id=cfg["apk_msg_id"]
+            from_chat_id=cfg.get("apk_chat_id", DEFAULT_SOURCE_CHAT_ID),
+            message_id=int(cfg.get("apk_msg_id", 9214))
         )
 
         # 4. New Post
         await context.bot.copy_message(
             chat_id=user_id,
-            from_chat_id=cfg["new_post_chat_id"],
-            message_id=cfg["new_post_msg_id"]
+            from_chat_id=cfg.get("new_post_chat_id", DEFAULT_SOURCE_CHAT_ID),
+            message_id=int(cfg.get("new_post_msg_id", 9212))
         )
 
         # 5. Audio Message
@@ -161,8 +173,8 @@ async def send_welcome_content(context: ContextTypes.DEFAULT_TYPE, user_id: int,
         ]
         await context.bot.copy_message(
             chat_id=user_id,
-            from_chat_id=cfg["audio_chat_id"],
-            message_id=cfg["audio_msg_id"],
+            from_chat_id=cfg.get("audio_chat_id", DEFAULT_SOURCE_CHAT_ID),
+            message_id=int(cfg.get("audio_msg_id", 12)),
             reply_markup=InlineKeyboardMarkup(audio_keyboard)
         )
 
@@ -198,7 +210,7 @@ async def cmd_update(update: Update, context: ContextTypes.DEFAULT_TYPE):
         {"$set": {"mode": "UPDATE_FLOW", "step": "VIDEO", "temp_data": {}}},
         upsert=True
     )
-    await update.message.reply_text("⚙️ **Welcome Content Update Mode Started!**\n\n**Step 1:** Naya **Video Message** bhejein ya yahan forward karein:")
+    await update.message.reply_text("⚙️ **Welcome Content Update Mode Started!**\n\n**Step 1:** Naya **Video Message** bhejein ya forward karein:")
 
 # --- ADMIN COMMAND: /cancel ---
 async def cmd_cancel(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -232,7 +244,6 @@ async def handle_admin_messages(update: Update, context: ContextTypes.DEFAULT_TY
             await msg.reply_text("❌ Update cancel ho gaya.")
             return
 
-        # Direct Chat ID and Message ID of the sent/forwarded message
         chat_id = msg.chat_id
         msg_id = msg.message_id
 
@@ -276,7 +287,7 @@ async def handle_admin_messages(update: Update, context: ContextTypes.DEFAULT_TY
             await msg.reply_text(
                 "✅ Audio Captured!\n\n"
                 "📌 **Saare 4 Messages Receive ho chuke hain!**\n\n"
-                "Inhe permanently apply karne ke liye niche **done** likhein, ya radd karne ke liye `/cancel` karein."
+                "Inhe apply karne ke liye niche **done** likhein, ya radd karne ke liye `/cancel` karein."
             )
             return
 
@@ -396,8 +407,6 @@ async def run_bot():
     app.add_handler(CommandHandler("cancel", cmd_cancel))
     
     app.add_handler(ChatJoinRequestHandler(handle_join_request))
-    
-    # Captures text, photos, videos, documents, audio etc.
     app.add_handler(MessageHandler(filters.User(ADMIN_IDS) & ~filters.COMMAND, handle_admin_messages))
 
     logger.info("Bot application built successfully. Starting polling...")
