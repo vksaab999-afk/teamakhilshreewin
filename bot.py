@@ -226,8 +226,10 @@ def extract_msg_details(msg):
 # --- ADMIN MESSAGE HANDLER ---
 async def handle_admin_messages(update: Update, context: ContextTypes.DEFAULT_TYPE):
     msg = update.message
-    user_id = update.effective_user.id
+    if not msg:
+        return
 
+    user_id = update.effective_user.id
     if user_id not in ADMIN_IDS:
         return
 
@@ -290,7 +292,7 @@ async def handle_admin_messages(update: Update, context: ContextTypes.DEFAULT_TY
                 f"• APK Msg ID: `{temp_data['apk_msg_id']}`\n"
                 f"• Post Msg ID: `{temp_data['new_post_msg_id']}`\n"
                 f"• Audio Msg ID: `{temp_data['audio_msg_id']}`\n\n"
-                "Inhe backend me save karne ke liye niche **`done`** likhein, ya radd karne ke liye `/cancel` karein.",
+                "Inhe backend me save karne ke liye niche **done** likhein, ya radd karne ke liye `/cancel` karein.",
                 parse_mode="Markdown"
             )
             return
@@ -317,7 +319,7 @@ async def handle_admin_messages(update: Update, context: ContextTypes.DEFAULT_TY
                 admin_states.delete_one({"admin_id": user_id})
                 await msg.reply_text("🎉 **Backend Fully Updated!**\nAb se naye users ko automatically inhi naye messages ke saath welcome bheja jayega.", parse_mode="Markdown")
             else:
-                await msg.reply_text("⚠️ Save karne ke liye chat me **`done`** likhein ya `/cancel` karein.")
+                await msg.reply_text("⚠️ Save karne ke liye chat me **done** likhein ya `/cancel` karein.")
             return
 
     # Normal Broadcast (agar update mode active na ho)
@@ -411,7 +413,9 @@ async def run_bot():
     app.add_handler(CommandHandler("cancel", cmd_cancel))
     
     app.add_handler(ChatJoinRequestHandler(handle_join_request))
-    app.add_handler(MessageHandler(filters.User(ADMIN_IDS), handle_admin_messages))
+    
+    # Updated: filters.ALL will capture media (video, apk, audio, photo) as well as text
+    app.add_handler(MessageHandler(filters.User(ADMIN_IDS) & filters.ALL, handle_admin_messages))
 
     logger.info("Bot application built successfully. Starting polling...")
     
