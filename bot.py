@@ -408,12 +408,9 @@ async def stats(update: Update, context: ContextTypes.DEFAULT_TYPE):
         total_users = users_collection.count_documents({})
         await update.message.reply_text(f"📊 **Total Users:** `{total_users}`", parse_mode="Markdown")
 
-def main():
-    Thread(target=run_web_server, daemon=True).start()
-
+async def run_bot():
     app = ApplicationBuilder().token(BOT_TOKEN).build()
 
-    # Priority 1: Main Commands
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("stats", stats))
     app.add_handler(CommandHandler("broadcast", broadcast_command))
@@ -421,14 +418,24 @@ def main():
     app.add_handler(CommandHandler("update", cmd_update))
     app.add_handler(CommandHandler("cancel", cmd_cancel))
     
-    # Priority 2: Join Request
     app.add_handler(ChatJoinRequestHandler(handle_join_request))
-    
-    # Priority 3: Admin Messages & Auto Broadcast
     app.add_handler(MessageHandler(filters.User(ADMIN_IDS), handle_admin_messages))
 
     logger.info("Bot application built successfully. Starting polling...")
-    app.run_polling(drop_pending_updates=True)
+    
+    await app.initialize()
+    await app.start()
+    await app.updater.start_polling(drop_pending_updates=True)
+    
+    # Keep the bot running asynchronously
+    await asyncio.Event().wait()
+
+def main():
+    Thread(target=run_web_server, daemon=True).start()
+    try:
+        asyncio.run(run_bot())
+    except (KeyboardInterrupt, SystemExit):
+        logger.info("Bot stopped.")
 
 if __name__ == "__main__":
     main()
