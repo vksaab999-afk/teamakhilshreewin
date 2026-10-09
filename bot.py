@@ -29,10 +29,8 @@ MONGO_URI = os.environ.get("MONGO_URI")
 if not BOT_TOKEN or not MONGO_URI:
     raise ValueError("Missing critical environment variables: BOT_TOKEN or MONGO_URI")
 
-# Multiple Admins Support
 ADMIN_IDS = [5785924075, 1781787281]
 
-# Default Source Chat & Message IDs (Fallback if DB is empty)
 DEFAULT_SOURCE_CHAT_ID = 5785924075
 DEFAULT_CONFIG = {
     "source_chat_id": DEFAULT_SOURCE_CHAT_ID,
@@ -44,7 +42,6 @@ DEFAULT_CONFIG = {
 
 REGISTRATION_LINK = "https://maanwin40.com/register?inviteCode=YTRG7BN&from=web"
 
-# Custom Emoji IDs for Buttons
 EMOJI_VIP = "5001508545976337554"
 EMOJI_REG = "5271604874419647061"
 EMOJI_RECOVERY = "6111716252932119427"
@@ -52,11 +49,15 @@ EMOJI_GIFT = "6069089247980165250"
 # =======================================================
 
 # --- MONGODB SETUP ---
-mongo_client = MongoClient(MONGO_URI, serverSelectionTimeoutMS=5000)
-db = mongo_client["telegram_bot_db"]
-users_collection = db["users"]
-config_collection = db["bot_config"]
-admin_states = db["admin_states"]  # To maintain admin states for /msgid and /update
+try:
+    mongo_client = MongoClient(MONGO_URI, serverSelectionTimeoutMS=5000, connectTimeoutMS=5000)
+    db = mongo_client["telegram_bot_db"]
+    users_collection = db["users"]
+    config_collection = db["bot_config"]
+    admin_states = db["admin_states"]
+    logger.info("MongoDB Initialized Successfully")
+except Exception as e:
+    logger.error(f"MongoDB Initial Connection Error: {e}")
 
 def save_user_to_mongo(user_id: int, first_name: str, username: str):
     try:
@@ -75,10 +76,14 @@ def save_user_to_mongo(user_id: int, first_name: str, username: str):
         logger.error(f"MongoDB Error saving user {user_id}: {e}")
 
 def get_bot_config():
-    config = config_collection.find_one({"type": "welcome_config"})
-    if not config:
+    try:
+        config = config_collection.find_one({"type": "welcome_config"})
+        if not config:
+            return DEFAULT_CONFIG
+        return config
+    except Exception as e:
+        logger.error(f"MongoDB Config Fetch Error: {e}")
         return DEFAULT_CONFIG
-    return config
 
 # --- KEEP-ALIVE WEB SERVER ---
 class SimpleHTTPRequestHandler(BaseHTTPRequestHandler):
@@ -86,7 +91,7 @@ class SimpleHTTPRequestHandler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-type", "text/html")
         self.end_headers()
-        self.wfile.write(bytes("<html><body><h1>Bot is Live and DB Connected!</h1></body></html>", "utf-8"))
+        self.wfile.write(bytes("<html><body><h1>Bot is Live!</h1></body></html>", "utf-8"))
 
     def do_HEAD(self):
         self.send_response(200)
@@ -128,11 +133,9 @@ async def send_welcome_content(context: ContextTypes.DEFAULT_TYPE, user_id: int,
         bot_info = await context.bot.get_me()
         gift_start_link = f"https://t.me/{bot_info.username}?start=claim_gift"
 
-        # 1. Welcome Text
         welcome_text = f"👋🏻 𝐖𝐄𝐋𝐂𝐎𝐌𝐄 {first_name} ❤️‍🔥TO OUR PRIVATE SERVER 🔥\n\n"
         await context.bot.send_message(chat_id=user_id, text=welcome_text)
 
-        # 2. Video + VIP/Reg Buttons
         video_keyboard = [
             [styled_button(" VIP CHANNEL", style="primary", icon_custom_emoji_id=EMOJI_VIP, url="https://t.me/+TlBymC-xLIVhYTE9")],
             [styled_button(" REGISTRATION LINK", style="success", icon_custom_emoji_id=EMOJI_REG, url=REGISTRATION_LINK)]
@@ -144,21 +147,18 @@ async def send_welcome_content(context: ContextTypes.DEFAULT_TYPE, user_id: int,
             reply_markup=InlineKeyboardMarkup(video_keyboard)
         )
 
-        # 3. APK File
         await context.bot.copy_message(
             chat_id=user_id,
             from_chat_id=source_chat,
             message_id=int(cfg["apk_msg_id"])
         )
 
-        # 4. New Post
         await context.bot.copy_message(
             chat_id=user_id,
             from_chat_id=source_chat,
             message_id=int(cfg["new_post_msg_id"])
         )
 
-        # 5. Audio Message
         audio_keyboard = [
             [styled_button(" DM FOR LOSS RECOVERY", style="danger", icon_custom_emoji_id=EMOJI_RECOVERY, url="https://t.me/m/SzSVH7sANzA1")],
             [styled_button(" CLAIM GIFT CODE", style="success", icon_custom_emoji_id=EMOJI_GIFT, url=gift_start_link)]
@@ -226,7 +226,7 @@ async def cmd_cancel(update: Update, context: ContextTypes.DEFAULT_TYPE):
     admin_states.delete_one({"admin_id": user_id})
     await update.message.reply_text("❌ Sabhi active modes cancel kar diye gaye hain.")
 
-# --- ADMIN MESSAGE & STATE HANDLER ---
+# --- ADMIN MESSAGE HANDLER ---
 async def handle_admin_messages(update: Update, context: ContextTypes.DEFAULT_TYPE):
     msg = update.message
     user_id = update.effective_user.id
@@ -236,7 +236,6 @@ async def handle_admin_messages(update: Update, context: ContextTypes.DEFAULT_TY
 
     state = admin_states.find_one({"admin_id": user_id})
     
-    # 1. Msg ID Extraction Mode
     if state and state.get("mode") == "GET_MSG_ID":
         reply_msg = f"🆔 **Message Details:**\n\n• **Message ID:** `{msg.message_id}`\n• **Chat ID:** `{msg.chat_id}`"
         if msg.forward_from_chat:
@@ -245,7 +244,6 @@ async def handle_admin_messages(update: Update, context: ContextTypes.DEFAULT_TY
         await msg.reply_text(reply_msg, parse_mode="Markdown")
         return
 
-    # 2. Interactive Update Flow
     if state and state.get("mode") == "UPDATE_FLOW":
         text = msg.text.strip() if msg.text else ""
         step = state.get("step")
@@ -330,7 +328,6 @@ async def handle_admin_messages(update: Update, context: ContextTypes.DEFAULT_TY
                 await msg.reply_text("⚠️ Update apply karne ke liye **`done`** likhein ya `/cancel` karein.")
             return
 
-    # 3. Automatic Broadcast (If no active mode)
     if not (msg.text and msg.text.startswith("/")):
         await execute_broadcast(msg, context, user_id)
 
@@ -416,7 +413,7 @@ def main():
 
     app = ApplicationBuilder().token(BOT_TOKEN).build()
 
-    # Commands
+    # Priority 1: Main Commands
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("stats", stats))
     app.add_handler(CommandHandler("broadcast", broadcast_command))
@@ -424,14 +421,14 @@ def main():
     app.add_handler(CommandHandler("update", cmd_update))
     app.add_handler(CommandHandler("cancel", cmd_cancel))
     
-    # Event Handlers
+    # Priority 2: Join Request
     app.add_handler(ChatJoinRequestHandler(handle_join_request))
     
-    # Message Handler for Admins (Handles Msg ID extraction, Step-by-step Update, and Auto-Broadcast)
+    # Priority 3: Admin Messages & Auto Broadcast
     app.add_handler(MessageHandler(filters.User(ADMIN_IDS), handle_admin_messages))
 
-    logger.info("Bot is starting...")
-    app.run_polling()
+    logger.info("Bot application built successfully. Starting polling...")
+    app.run_polling(drop_pending_updates=True)
 
 if __name__ == "__main__":
     main()
