@@ -31,7 +31,7 @@ if not BOT_TOKEN or not MONGO_URI:
 
 ADMIN_IDS = [5785924075, 1781787281]
 
-# Default Source Chat & Message IDs (Purana Default Backup)
+# Default Source Chat & Message IDs
 DEFAULT_SOURCE_CHAT_ID = 5785924075
 DEFAULT_CONFIG = {
     "video_chat_id": DEFAULT_SOURCE_CHAT_ID,
@@ -84,7 +84,11 @@ def get_bot_config():
         config = config_collection.find_one({"type": "welcome_config"})
         if not config:
             return DEFAULT_CONFIG
-        return config
+        
+        # Merge DB config with defaults if any key is missing
+        merged = DEFAULT_CONFIG.copy()
+        merged.update(config)
+        return merged
     except Exception as e:
         logger.error(f"MongoDB Config Fetch Error: {e}")
         return DEFAULT_CONFIG
@@ -210,7 +214,7 @@ async def cmd_update(update: Update, context: ContextTypes.DEFAULT_TYPE):
         {"$set": {"mode": "UPDATE_FLOW", "step": "VIDEO", "temp_data": {}}},
         upsert=True
     )
-    await update.message.reply_text("⚙️ **Welcome Content Update Mode Started!**\n\n**Step 1:** Naya **Video Message** bhejein ya forward karein:")
+    await update.message.reply_text("⚙️ **Welcome Content Update Mode Started!**\n\n**Step 1:** Naya **Video Message** bhejein ya forward karein:\n\n*(Kahi bhi **done** likhne par itna update save ho jayega)*", parse_mode="Markdown")
 
 # --- ADMIN COMMAND: /cancel ---
 async def cmd_cancel(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -220,6 +224,30 @@ async def cmd_cancel(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     admin_states.delete_one({"admin_id": user_id})
     await update.message.reply_text("❌ Update flow cancel kar diya gaya hai.")
+
+# --- SAVE PARTIAL DATA FUNCTION ---
+def save_updates_to_db(temp_data):
+    current_cfg = get_bot_config()
+    update_dict = {"type": "welcome_config"}
+
+    # Update only what admin provided in temp_data
+    update_dict["video_chat_id"] = temp_data.get("video_chat_id", current_cfg.get("video_chat_id", DEFAULT_SOURCE_CHAT_ID))
+    update_dict["video_msg_id"] = temp_data.get("video_msg_id", current_cfg.get("video_msg_id", 6))
+
+    update_dict["apk_chat_id"] = temp_data.get("apk_chat_id", current_cfg.get("apk_chat_id", DEFAULT_SOURCE_CHAT_ID))
+    update_dict["apk_msg_id"] = temp_data.get("apk_msg_id", current_cfg.get("apk_msg_id", 9214))
+
+    update_dict["new_post_chat_id"] = temp_data.get("new_post_chat_id", current_cfg.get("new_post_chat_id", DEFAULT_SOURCE_CHAT_ID))
+    update_dict["new_post_msg_id"] = temp_data.get("new_post_msg_id", current_cfg.get("new_post_msg_id", 9212))
+
+    update_dict["audio_chat_id"] = temp_data.get("audio_chat_id", current_cfg.get("audio_chat_id", DEFAULT_SOURCE_CHAT_ID))
+    update_dict["audio_msg_id"] = temp_data.get("audio_msg_id", current_cfg.get("audio_msg_id", 12))
+
+    config_collection.update_one(
+        {"type": "welcome_config"},
+        {"$set": update_dict},
+        upsert=True
+    )
 
 # --- ADMIN MESSAGE HANDLER ---
 async def handle_admin_messages(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -244,6 +272,16 @@ async def handle_admin_messages(update: Update, context: ContextTypes.DEFAULT_TY
             await msg.reply_text("❌ Update cancel ho gaya.")
             return
 
+        # IF ADMIN SAYS DONE OR /DONE AT ANY POINT
+        if text.lower() in ["done", "/done"]:
+            if not temp_data:
+                await msg.reply_text("⚠️ Aapne abhi tak koi naya message nahi bheja hai! Update cancel kar diya gaya.")
+            else:
+                save_updates_to_db(temp_data)
+                await msg.reply_text("🎉 **Update Done!**\nAb aap /start karke test kar sakte hain ki update ho gaya hai ya nahi.")
+            admin_states.delete_one({"admin_id": user_id})
+            return
+
         chat_id = msg.chat_id
         msg_id = msg.message_id
 
@@ -254,7 +292,7 @@ async def handle_admin_messages(update: Update, context: ContextTypes.DEFAULT_TY
                 {"admin_id": user_id},
                 {"$set": {"step": "APK", "temp_data": temp_data}}
             )
-            await msg.reply_text("✅ Video Captured!\n\n**Step 2:** Ab **APK File** Message bhejein ya forward karein:")
+            await msg.reply_text("✅ Video Captured!\n\n**Step 2:** Ab **APK File** Message bhejein ya forward karein:\n*(Aap abhi bhi **done** likh kar sirf video update kar sakte hain)*", parse_mode="Markdown")
             return
 
         elif step == "APK":
@@ -264,7 +302,7 @@ async def handle_admin_messages(update: Update, context: ContextTypes.DEFAULT_TY
                 {"admin_id": user_id},
                 {"$set": {"step": "POST", "temp_data": temp_data}}
             )
-            await msg.reply_text("✅ APK File Captured!\n\n**Step 3:** Ab **Nayi Post** Message bhejein ya forward karein:")
+            await msg.reply_text("✅ APK File Captured!\n\n**Step 3:** Ab **Nayi Post** Message bhejein ya forward karein:\n*(Bas **done** likh kar save kar sakte hain)*", parse_mode="Markdown")
             return
 
         elif step == "POST":
@@ -274,46 +312,17 @@ async def handle_admin_messages(update: Update, context: ContextTypes.DEFAULT_TY
                 {"admin_id": user_id},
                 {"$set": {"step": "AUDIO", "temp_data": temp_data}}
             )
-            await msg.reply_text("✅ Post Captured!\n\n**Step 4:** Ab **Audio Note** Message bhejein ya forward karein:")
+            await msg.reply_text("✅ Post Captured!\n\n**Step 4:** Ab **Audio Note** Message bhejein ya forward karein:\n*(Bas **done** likh kar save kar sakte hain)*", parse_mode="Markdown")
             return
 
         elif step == "AUDIO":
             temp_data["audio_chat_id"] = chat_id
             temp_data["audio_msg_id"] = msg_id
-            admin_states.update_one(
-                {"admin_id": user_id},
-                {"$set": {"step": "WAIT_DONE", "temp_data": temp_data}}
-            )
-            await msg.reply_text(
-                "✅ Audio Captured!\n\n"
-                "📌 **Saare 4 Messages Receive ho chuke hain!**\n\n"
-                "Inhe apply karne ke liye niche **done** likhein, ya radd karne ke liye `/cancel` karein."
-            )
-            return
-
-        elif step == "WAIT_DONE":
-            if text.lower() == "done":
-                config_collection.update_one(
-                    {"type": "welcome_config"},
-                    {
-                        "$set": {
-                            "type": "welcome_config",
-                            "video_chat_id": temp_data["video_chat_id"],
-                            "video_msg_id": temp_data["video_msg_id"],
-                            "apk_chat_id": temp_data["apk_chat_id"],
-                            "apk_msg_id": temp_data["apk_msg_id"],
-                            "new_post_chat_id": temp_data["new_post_chat_id"],
-                            "new_post_msg_id": temp_data["new_post_msg_id"],
-                            "audio_chat_id": temp_data["audio_chat_id"],
-                            "audio_msg_id": temp_data["audio_msg_id"],
-                        }
-                    },
-                    upsert=True
-                )
-                admin_states.delete_one({"admin_id": user_id})
-                await msg.reply_text("🎉 **Backend Fully Updated!**\nAb se naye users ko automatically yahi naye messages bheje jayenge.")
-            else:
-                await msg.reply_text("⚠️ Save karne ke liye chat me **done** likhein ya `/cancel` karein.")
+            
+            # All 4 collected, auto save
+            save_updates_to_db(temp_data)
+            admin_states.delete_one({"admin_id": user_id})
+            await msg.reply_text("🎉 **Update Done!**\nSaare messages update ho chuke hain! Ab aap /start karke test kar sakte hain.")
             return
 
     # Normal Broadcast (agar update mode active na ho)
