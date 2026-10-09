@@ -5,34 +5,42 @@ from http.server import HTTPServer, BaseHTTPRequestHandler
 from threading import Thread
 from pymongo import MongoClient
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
+from telegram.error import Forbidden, RetryAfter, TelegramError
 from telegram.ext import (
     ApplicationBuilder,
     CommandHandler,
     ChatJoinRequestHandler,
     MessageHandler,
-    CallbackQueryHandler,
     ContextTypes,
     filters,
 )
 
 # Logging Setup
-logging.basicConfig(level=logging.INFO)
+logging.basicConfig(
+    format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
+    level=logging.INFO
+)
+logger = logging.getLogger(__name__)
 
 # ==================== CONFIGURATION ====================
-BOT_TOKEN = os.environ.get("BOT_TOKEN") 
+BOT_TOKEN = os.environ.get("BOT_TOKEN")
+MONGO_URI = os.environ.get("MONGO_URI")
+
+if not BOT_TOKEN or not MONGO_URI:
+    raise ValueError("Missing critical environment variables: BOT_TOKEN or MONGO_URI")
 
 # Multiple Admins Support
 ADMIN_IDS = [5785924075, 1781787281]
 
-# MongoDB Atlas URI
-MONGO_URI = os.environ.get("MONGO_URI")
-
-# Source Chat & Message IDs
-SOURCE_CHAT_ID = 5785924075
-VIDEO_MSG_ID = 6         # Tutorial Video
-APK_MSG_ID = 9214           # VIP Hack File
-NEW_POST_MSG_ID = 9212     # Nayi Post
-AUDIO_MSG_ID = 12        # Audio Note
+# Default Source Chat & Message IDs (Fallback if DB is empty)
+DEFAULT_SOURCE_CHAT_ID = 5785924075
+DEFAULT_CONFIG = {
+    "source_chat_id": DEFAULT_SOURCE_CHAT_ID,
+    "video_msg_id": 6,
+    "apk_msg_id": 9214,
+    "new_post_msg_id": 9212,
+    "audio_msg_id": 12
+}
 
 REGISTRATION_LINK = "https://maanwin40.com/register?inviteCode=YTRG7BN&from=web"
 
@@ -44,11 +52,13 @@ EMOJI_GIFT = "6069089247980165250"
 # =======================================================
 
 # --- MONGODB SETUP ---
-mongo_client = MongoClient(MONGO_URI)
+mongo_client = MongoClient(MONGO_URI, serverSelectionTimeoutMS=5000)
 db = mongo_client["telegram_bot_db"]
 users_collection = db["users"]
+config_collection = db["bot_config"]
+admin_states = db["admin_states"]  # To maintain admin states for /msgid and /update
 
-def save_user_to_mongo(user_id, first_name, username):
+def save_user_to_mongo(user_id: int, first_name: str, username: str):
     try:
         users_collection.update_one(
             {"user_id": user_id},
@@ -62,7 +72,13 @@ def save_user_to_mongo(user_id, first_name, username):
             upsert=True
         )
     except Exception as e:
-        logging.error(f"MongoDB Error: {e}")
+        logger.error(f"MongoDB Error saving user {user_id}: {e}")
+
+def get_bot_config():
+    config = config_collection.find_one({"type": "welcome_config"})
+    if not config:
+        return DEFAULT_CONFIG
+    return config
 
 # --- KEEP-ALIVE WEB SERVER ---
 class SimpleHTTPRequestHandler(BaseHTTPRequestHandler):
@@ -70,13 +86,13 @@ class SimpleHTTPRequestHandler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-type", "text/html")
         self.end_headers()
-        self.wfile.write(bytes("<html><body><h1>Bot is Live and MongoDB Connected!</h1></body></html>", "utf-8"))
+        self.wfile.write(bytes("<html><body><h1>Bot is Live and DB Connected!</h1></body></html>", "utf-8"))
 
     def do_HEAD(self):
         self.send_response(200)
         self.send_header("Content-type", "text/html")
         self.end_headers()
-    
+
     def log_message(self, format, *args):
         return
 
@@ -106,70 +122,66 @@ def styled_button(text, *, style, icon_custom_emoji_id=None, url=None, callback_
 # --- WELCOME MESSAGES SENDER FUNCTION ---
 async def send_welcome_content(context: ContextTypes.DEFAULT_TYPE, user_id: int, first_name: str):
     try:
-        # 1. Dynamic Bot Deep Link Link for Gift Code Button
+        cfg = get_bot_config()
+        source_chat = cfg.get("source_chat_id", DEFAULT_SOURCE_CHAT_ID)
+        
         bot_info = await context.bot.get_me()
         gift_start_link = f"https://t.me/{bot_info.username}?start=claim_gift"
 
-        # 2. Welcome Text
+        # 1. Welcome Text
         welcome_text = f"👋🏻 𝐖𝐄𝐋𝐂𝐎𝐌𝐄 {first_name} ❤️‍🔥TO OUR PRIVATE SERVER 🔥\n\n"
         await context.bot.send_message(chat_id=user_id, text=welcome_text)
 
-        # 3. Video + VIP/Reg Buttons
+        # 2. Video + VIP/Reg Buttons
         video_keyboard = [
             [styled_button(" VIP CHANNEL", style="primary", icon_custom_emoji_id=EMOJI_VIP, url="https://t.me/+TlBymC-xLIVhYTE9")],
             [styled_button(" REGISTRATION LINK", style="success", icon_custom_emoji_id=EMOJI_REG, url=REGISTRATION_LINK)]
         ]
-        video_reply_markup = InlineKeyboardMarkup(video_keyboard)
-
         await context.bot.copy_message(
             chat_id=user_id,
-            from_chat_id=SOURCE_CHAT_ID,
-            message_id=VIDEO_MSG_ID,
-            reply_markup=video_reply_markup
+            from_chat_id=source_chat,
+            message_id=int(cfg["video_msg_id"]),
+            reply_markup=InlineKeyboardMarkup(video_keyboard)
         )
 
-        # 4. APK File
+        # 3. APK File
         await context.bot.copy_message(
             chat_id=user_id,
-            from_chat_id=SOURCE_CHAT_ID,
-            message_id=APK_MSG_ID
+            from_chat_id=source_chat,
+            message_id=int(cfg["apk_msg_id"])
         )
 
-        # 5. Nayi Post (Message ID 10)
+        # 4. New Post
         await context.bot.copy_message(
             chat_id=user_id,
-            from_chat_id=SOURCE_CHAT_ID,
-            message_id=NEW_POST_MSG_ID
+            from_chat_id=source_chat,
+            message_id=int(cfg["new_post_msg_id"])
         )
 
-        # 6. Audio Message + Loss Recovery & CLAIM GIFT CODE Button (Deep Link)
+        # 5. Audio Message
         audio_keyboard = [
             [styled_button(" DM FOR LOSS RECOVERY", style="danger", icon_custom_emoji_id=EMOJI_RECOVERY, url="https://t.me/m/SzSVH7sANzA1")],
             [styled_button(" CLAIM GIFT CODE", style="success", icon_custom_emoji_id=EMOJI_GIFT, url=gift_start_link)]
         ]
-        audio_reply_markup = InlineKeyboardMarkup(audio_keyboard)
-
         await context.bot.copy_message(
             chat_id=user_id,
-            from_chat_id=SOURCE_CHAT_ID,
-            message_id=AUDIO_MSG_ID,
-            reply_markup=audio_reply_markup
+            from_chat_id=source_chat,
+            message_id=int(cfg["audio_msg_id"]),
+            reply_markup=InlineKeyboardMarkup(audio_keyboard)
         )
 
     except Exception as e:
-        logging.error(f"Could not send welcome content to user {user_id}: {e}")
+        logger.error(f"Could not send welcome content to user {user_id}: {e}")
 
 # --- START COMMAND ---
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     save_user_to_mongo(user.id, user.first_name, user.username)
 
-    # Checking if user clicked 'CLAIM GIFT CODE' deep link (/start claim_gift)
     if context.args and context.args[0] == "claim_gift":
         reply_text = "Aapka gift code jaldi hi aapko mil jayega tab tak ke liye hack ka use karke profit banao 🔥"
         await update.message.reply_text(reply_text)
     else:
-        # Normal Start / Join Request Flow
         await send_welcome_content(context, user.id, user.first_name)
 
 # --- JOIN REQUEST HANDLER ---
@@ -179,8 +191,151 @@ async def handle_join_request(update: Update, context: ContextTypes.DEFAULT_TYPE
     save_user_to_mongo(user.id, user.first_name, user.username)
     await send_welcome_content(context, user.id, user.first_name)
 
+# --- ADMIN COMMAND: /msgid ---
+async def cmd_msgid(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user_id = update.effective_user.id
+    if user_id not in ADMIN_IDS:
+        return
+
+    admin_states.update_one(
+        {"admin_id": user_id},
+        {"$set": {"mode": "GET_MSG_ID"}},
+        upsert=True
+    )
+    await update.message.reply_text("🔎 **Msg ID Mode Active!**\nAb aap jo bhi message bhejein/forward karein, main uski Message ID bata dunga.\n\nCancel karne ke liye `/cancel` likhein.", parse_mode="Markdown")
+
+# --- ADMIN COMMAND: /update ---
+async def cmd_update(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user_id = update.effective_user.id
+    if user_id not in ADMIN_IDS:
+        return
+
+    admin_states.update_one(
+        {"admin_id": user_id},
+        {"$set": {"mode": "UPDATE_FLOW", "step": "VIDEO_MSG_ID", "temp_data": {}}},
+        upsert=True
+    )
+    await update.message.reply_text("⚙️ **Welcome Content Update Flow Started!**\n\n**Step 1:** Kripya naye **Video** ki Message ID bhejein:")
+
+# --- ADMIN COMMAND: /cancel ---
+async def cmd_cancel(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user_id = update.effective_user.id
+    if user_id not in ADMIN_IDS:
+        return
+
+    admin_states.delete_one({"admin_id": user_id})
+    await update.message.reply_text("❌ Sabhi active modes cancel kar diye gaye hain.")
+
+# --- ADMIN MESSAGE & STATE HANDLER ---
+async def handle_admin_messages(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    msg = update.message
+    user_id = update.effective_user.id
+
+    if user_id not in ADMIN_IDS:
+        return
+
+    state = admin_states.find_one({"admin_id": user_id})
+    
+    # 1. Msg ID Extraction Mode
+    if state and state.get("mode") == "GET_MSG_ID":
+        reply_msg = f"🆔 **Message Details:**\n\n• **Message ID:** `{msg.message_id}`\n• **Chat ID:** `{msg.chat_id}`"
+        if msg.forward_from_chat:
+            reply_msg += f"\n• **Forwarded From Chat ID:** `{msg.forward_from_chat.id}`"
+            reply_msg += f"\n• **Forwarded Msg ID:** `{msg.forward_from_message_id}`"
+        await msg.reply_text(reply_msg, parse_mode="Markdown")
+        return
+
+    # 2. Interactive Update Flow
+    if state and state.get("mode") == "UPDATE_FLOW":
+        text = msg.text.strip() if msg.text else ""
+        step = state.get("step")
+        temp_data = state.get("temp_data", {})
+
+        if step == "VIDEO_MSG_ID":
+            if not text.isdigit():
+                await msg.reply_text("⚠️ Kripya valid numeric Message ID bhejein.")
+                return
+            temp_data["video_msg_id"] = int(text)
+            admin_states.update_one(
+                {"admin_id": user_id},
+                {"$set": {"step": "APK_MSG_ID", "temp_data": temp_data}}
+            )
+            await msg.reply_text("✅ Video ID saved!\n\n**Step 2:** Ab **APK File** ki Message ID bhejein:")
+            return
+
+        elif step == "APK_MSG_ID":
+            if not text.isdigit():
+                await msg.reply_text("⚠️ Kripya valid numeric Message ID bhejein.")
+                return
+            temp_data["apk_msg_id"] = int(text)
+            admin_states.update_one(
+                {"admin_id": user_id},
+                {"$set": {"step": "NEW_POST_MSG_ID", "temp_data": temp_data}}
+            )
+            await msg.reply_text("✅ APK File ID saved!\n\n**Step 3:** Ab **Nayi Post** ki Message ID bhejein:")
+            return
+
+        elif step == "NEW_POST_MSG_ID":
+            if not text.isdigit():
+                await msg.reply_text("⚠️ Kripya valid numeric Message ID bhejein.")
+                return
+            temp_data["new_post_msg_id"] = int(text)
+            admin_states.update_one(
+                {"admin_id": user_id},
+                {"$set": {"step": "AUDIO_MSG_ID", "temp_data": temp_data}}
+            )
+            await msg.reply_text("✅ Nayi Post ID saved!\n\n**Step 4:** Ab **Audio Note** ki Message ID bhejein:")
+            return
+
+        elif step == "AUDIO_MSG_ID":
+            if not text.isdigit():
+                await msg.reply_text("⚠️ Kripya valid numeric Message ID bhejein.")
+                return
+            temp_data["audio_msg_id"] = int(text)
+            admin_states.update_one(
+                {"admin_id": user_id},
+                {"$set": {"step": "WAIT_DONE", "temp_data": temp_data}}
+            )
+            await msg.reply_text(
+                "✅ Audio ID saved!\n\n"
+                "📌 **Summary of New IDs:**\n"
+                f"• Video ID: `{temp_data['video_msg_id']}`\n"
+                f"• APK ID: `{temp_data['apk_msg_id']}`\n"
+                f"• New Post ID: `{temp_data['new_post_msg_id']}`\n"
+                f"• Audio ID: `{temp_data['audio_msg_id']}`\n\n"
+                "Inhe apply karne ke liye chat me **`done`** likhein, ya cancel ke liye `/cancel` likhein.",
+                parse_mode="Markdown"
+            )
+            return
+
+        elif step == "WAIT_DONE":
+            if text.lower() == "done":
+                config_collection.update_one(
+                    {"type": "welcome_config"},
+                    {
+                        "$set": {
+                            "type": "welcome_config",
+                            "source_chat_id": DEFAULT_SOURCE_CHAT_ID,
+                            "video_msg_id": temp_data["video_msg_id"],
+                            "apk_msg_id": temp_data["apk_msg_id"],
+                            "new_post_msg_id": temp_data["new_post_msg_id"],
+                            "audio_msg_id": temp_data["audio_msg_id"]
+                        }
+                    },
+                    upsert=True
+                )
+                admin_states.delete_one({"admin_id": user_id})
+                await msg.reply_text("🎉 **Backend Updated Successfully!**\nAb se naye users ko inhi IDs par welcome content bheja jayega.", parse_mode="Markdown")
+            else:
+                await msg.reply_text("⚠️ Update apply karne ke liye **`done`** likhein ya `/cancel` karein.")
+            return
+
+    # 3. Automatic Broadcast (If no active mode)
+    if not (msg.text and msg.text.startswith("/")):
+        await execute_broadcast(msg, context, user_id)
+
 # --- BROADCAST LOGIC ---
-async def execute_broadcast(message_to_broadcast, context, admin_chat_id):
+async def execute_broadcast(message_to_broadcast, context: ContextTypes.DEFAULT_TYPE, admin_chat_id: int):
     users = list(users_collection.find({"user_id": {"$nin": ADMIN_IDS}}, {"user_id": 1}))
     total_users = len(users)
 
@@ -188,40 +343,43 @@ async def execute_broadcast(message_to_broadcast, context, admin_chat_id):
         await context.bot.send_message(chat_id=admin_chat_id, text="⚠️ Database me aur koi user nahi hai!")
         return
 
+    success_count = 0
+    blocked_count = 0
+
     for u in users:
         u_id = u["user_id"]
         try:
-            if message_to_broadcast.text:
-                await context.bot.send_message(chat_id=u_id, text=message_to_broadcast.text, entities=message_to_broadcast.entities)
-            elif message_to_broadcast.photo:
-                await context.bot.send_photo(chat_id=u_id, photo=message_to_broadcast.photo[-1].file_id, caption=message_to_broadcast.caption, caption_entities=message_to_broadcast.caption_entities)
-            elif message_to_broadcast.video:
-                await context.bot.send_video(chat_id=u_id, video=message_to_broadcast.video.file_id, caption=message_to_broadcast.caption, caption_entities=message_to_broadcast.caption_entities)
-            elif message_to_broadcast.audio:
-                await context.bot.send_audio(chat_id=u_id, audio=message_to_broadcast.audio.file_id, caption=message_to_broadcast.caption, caption_entities=message_to_broadcast.caption_entities)
-            elif message_to_broadcast.voice:
-                await context.bot.send_voice(chat_id=u_id, voice=message_to_broadcast.voice.file_id, caption=message_to_broadcast.caption, caption_entities=message_to_broadcast.caption_entities)
-            elif message_to_broadcast.document:
-                await context.bot.send_document(chat_id=u_id, document=message_to_broadcast.document.file_id, caption=message_to_broadcast.caption, caption_entities=message_to_broadcast.caption_entities)
-            
-            await asyncio.sleep(0.04)
+            await context.bot.copy_message(
+                chat_id=u_id,
+                from_chat_id=message_to_broadcast.chat_id,
+                message_id=message_to_broadcast.message_id
+            )
+            success_count += 1
+            await asyncio.sleep(0.05)
+
+        except RetryAfter as e:
+            await asyncio.sleep(e.retry_after)
+            await context.bot.copy_message(
+                chat_id=u_id,
+                from_chat_id=message_to_broadcast.chat_id,
+                message_id=message_to_broadcast.message_id
+            )
+            success_count += 1
+        except Forbidden:
+            users_collection.delete_one({"user_id": u_id})
+            blocked_count += 1
+        except TelegramError as e:
+            logger.error(f"Telegram error sending to {u_id}: {e}")
         except Exception as e:
-            logging.error(f"Error sending to {u_id}: {e}")
+            logger.error(f"Unexpected error sending to {u_id}: {e}")
 
     await context.bot.send_message(
-        chat_id=admin_chat_id, 
-        text="✅ Broadcast Completed!", 
+        chat_id=admin_chat_id,
+        text=f"✅ **Broadcast Completed!**\n\n"
+             f"📊 Delivered: `{success_count}`\n"
+             f"🚫 Removed (Blocked/Deleted): `{blocked_count}`",
         parse_mode="Markdown"
     )
-
-# --- DIRECT AUTOMATIC BROADCAST ---
-async def auto_broadcast(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    msg = update.message
-    if update.effective_user.id not in ADMIN_IDS:
-        return
-    if msg.text and msg.text.startswith("/"):
-        return
-    await execute_broadcast(msg, context, update.effective_user.id)
 
 # --- COMMAND BASED BROADCAST ---
 async def broadcast_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -238,8 +396,10 @@ async def broadcast_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
             for u in users:
                 try:
                     await context.bot.send_message(chat_id=u["user_id"], text=text_after_command)
-                    await asyncio.sleep(0.04)
-                except:
+                    await asyncio.sleep(0.05)
+                except Forbidden:
+                    users_collection.delete_one({"user_id": u["user_id"]})
+                except Exception:
                     pass
             await msg.reply_text("✅ Broadcast Completed!")
         else:
@@ -254,21 +414,23 @@ async def stats(update: Update, context: ContextTypes.DEFAULT_TYPE):
 def main():
     Thread(target=run_web_server, daemon=True).start()
 
-    try:
-        loop = asyncio.get_event_loop()
-    except RuntimeError:
-        loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(loop)
-
     app = ApplicationBuilder().token(BOT_TOKEN).build()
 
+    # Commands
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("stats", stats))
     app.add_handler(CommandHandler("broadcast", broadcast_command))
+    app.add_handler(CommandHandler("msgid", cmd_msgid))
+    app.add_handler(CommandHandler("update", cmd_update))
+    app.add_handler(CommandHandler("cancel", cmd_cancel))
+    
+    # Event Handlers
     app.add_handler(ChatJoinRequestHandler(handle_join_request))
-    app.add_handler(MessageHandler(filters.User(ADMIN_IDS) & ~filters.COMMAND, auto_broadcast))
+    
+    # Message Handler for Admins (Handles Msg ID extraction, Step-by-step Update, and Auto-Broadcast)
+    app.add_handler(MessageHandler(filters.User(ADMIN_IDS), handle_admin_messages))
 
-    print("Bot is running...")
+    logger.info("Bot is starting...")
     app.run_polling()
 
 if __name__ == "__main__":
