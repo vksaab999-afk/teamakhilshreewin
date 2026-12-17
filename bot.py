@@ -75,6 +75,7 @@ try:
     users_collection = db["users"]
     config_collection = db["bot_config"]
     btn_config_collection = db["btn_config"]
+    custom_buttons_collection = db["post_custom_buttons"]
     admin_states = db["admin_states"]
     logger.info("MongoDB Initialized Successfully")
 except Exception as e:
@@ -119,6 +120,33 @@ def get_button_links():
     except Exception as e:
         logger.error(f"MongoDB Button Config Fetch Error: {e}")
         return DEFAULT_BUTTON_LINKS.copy()
+
+def get_custom_buttons_for_slot(slot_key: str):
+    try:
+        return list(custom_buttons_collection.find({"slot_key": slot_key}, {"_id": 0}).sort("btn_id", 1))
+    except Exception as e:
+        logger.error(f"MongoDB Custom Buttons Fetch Error for {slot_key}: {e}")
+        return []
+
+def get_all_custom_buttons():
+    try:
+        return list(custom_buttons_collection.find({}, {"_id": 0}).sort("btn_id", 1))
+    except Exception as e:
+        logger.error(f"MongoDB All Custom Buttons Fetch Error: {e}")
+        return []
+
+def get_next_custom_btn_id() -> int:
+    last_btn = custom_buttons_collection.find_one(sort=[("btn_id", -1)])
+    if last_btn and "btn_id" in last_btn:
+        return int(last_btn["btn_id"]) + 1
+    return 1
+
+def build_slot_markup(slot_key: str, base_rows=None):
+    rows = [list(r) for r in (base_rows or [])]
+    extra_btns = get_custom_buttons_for_slot(slot_key)
+    for b in extra_btns:
+        rows.append([InlineKeyboardButton(text=b["text"], url=b["url"])])
+    return InlineKeyboardMarkup(rows) if rows else None
 
 # --- KEEP-ALIVE WEB SERVER ---
 class SimpleHTTPRequestHandler(BaseHTTPRequestHandler):
@@ -182,7 +210,7 @@ async def send_welcome_content(context: ContextTypes.DEFAULT_TYPE, user_id: int,
                 chat_id=user_id,
                 from_chat_id=cfg.get("video_chat_id", DEFAULT_SOURCE_CHAT_ID),
                 message_id=int(cfg.get("video_msg_id", 6)),
-                reply_markup=InlineKeyboardMarkup(video_keyboard)
+                reply_markup=build_slot_markup("video", video_keyboard)
             )
 
         # 3. APK File
@@ -190,7 +218,8 @@ async def send_welcome_content(context: ContextTypes.DEFAULT_TYPE, user_id: int,
             await context.bot.copy_message(
                 chat_id=user_id,
                 from_chat_id=cfg.get("apk_chat_id", DEFAULT_SOURCE_CHAT_ID),
-                message_id=int(cfg.get("apk_msg_id", 9214))
+                message_id=int(cfg.get("apk_msg_id", 9214)),
+                reply_markup=build_slot_markup("apk")
             )
 
         # 4. New Post
@@ -198,7 +227,8 @@ async def send_welcome_content(context: ContextTypes.DEFAULT_TYPE, user_id: int,
             await context.bot.copy_message(
                 chat_id=user_id,
                 from_chat_id=cfg.get("new_post_chat_id", DEFAULT_SOURCE_CHAT_ID),
-                message_id=int(cfg.get("new_post_msg_id", 9212))
+                message_id=int(cfg.get("new_post_msg_id", 9212)),
+                reply_markup=build_slot_markup("new_post")
             )
 
         # 5. Audio Message
@@ -211,7 +241,7 @@ async def send_welcome_content(context: ContextTypes.DEFAULT_TYPE, user_id: int,
                 chat_id=user_id,
                 from_chat_id=cfg.get("audio_chat_id", DEFAULT_SOURCE_CHAT_ID),
                 message_id=int(cfg.get("audio_msg_id", 12)),
-                reply_markup=InlineKeyboardMarkup(audio_keyboard)
+                reply_markup=build_slot_markup("audio", audio_keyboard)
             )
 
     except Exception as e:
@@ -257,6 +287,62 @@ def _delete_start_slot_by_num(target_num: str):
         upsert=True
     )
     return label, "deleted"
+
+# --- ADMIN COMMAND: /addbutton ---
+async def cmd_addbutton(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user_id = update.effective_user.id
+    if user_id not in ADMIN_IDS:
+        return
+
+    keyboard = []
+    lines = ["🔘 **Add Custom Button to Post**\n\nKis post ke saath naya button add karna hai uska number ya button chunein:\n"]
+    for num, key, label in START_SLOTS:
+        lines.append(f"• **`{num}`** — {label}")
+        keyboard.append([InlineKeyboardButton(f"{num}. {label}", callback_data=f"addbtn_slot_{key}")])
+    keyboard.append([InlineKeyboardButton("❌ Cancel", callback_data="addbtn_cancel")])
+
+    admin_states.update_one(
+        {"admin_id": user_id},
+        {"$set": {"mode": "ADD_BTN_SLOT"}},
+        upsert=True
+    )
+    lines.append("\n*(Number `1-4` likhein, button dabayein, ya `/cancel` karein)*")
+    await update.message.reply_text("\n".join(lines), reply_markup=InlineKeyboardMarkup(keyboard), parse_mode="Markdown")
+
+# --- ADMIN COMMAND: /deletebutton ---
+async def cmd_deletebutton(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user_id = update.effective_user.id
+    if user_id not in ADMIN_IDS:
+        return
+
+    buttons = get_all_custom_buttons()
+    if not buttons:
+        await update.message.reply_text("📭 Abhi koi custom post button add nahi hai. Naya button add karne ke liye `/addbutton` likhein.", parse_mode="Markdown")
+        return
+
+    slot_labels = {key: label for _, key, label in START_SLOTS}
+
+    if context.args:
+        try:
+            target_id = int(context.args[0])
+        except ValueError:
+            await update.message.reply_text("⚠️ Kripya valid button number likhein, jaise `/deletebutton 1`.")
+            return
+
+        deleted = custom_buttons_collection.find_one_and_delete({"btn_id": target_id})
+        if deleted:
+            s_label = slot_labels.get(deleted.get("slot_key"), deleted.get("slot_key"))
+            await update.message.reply_text(f"✅ Button **`{target_id}`** (`{deleted.get('text')}` — *{s_label}*) delete ho gaya hai.", parse_mode="Markdown")
+        else:
+            await update.message.reply_text(f"⚠️ Button number **`{target_id}`** nahi mila.", parse_mode="Markdown")
+        return
+
+    lines = ["🗑 **Saved Post Buttons List:**\n"]
+    for b in buttons:
+        s_label = slot_labels.get(b.get("slot_key"), b.get("slot_key"))
+        lines.append(f"• **`{b['btn_id']}`** — **{b['text']}** (*{s_label}*)\n  `{b['url']}`")
+    lines.append("\nKisi button ko delete karne ke liye likhein: `/deletebutton <number>` (jaise `/deletebutton 1`)")
+    await update.message.reply_text("\n".join(lines), parse_mode="Markdown")
 
 # --- ADMIN COMMAND: /add ---
 async def cmd_add(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -349,7 +435,7 @@ async def cmd_updatebutton(update: Update, context: ContextTypes.DEFAULT_TYPE):
         parse_mode="Markdown"
     )
 
-# --- CALLBACK QUERY HANDLER FOR BUTTON UPDATE & /add SLOT ---
+# --- CALLBACK QUERY HANDLER FOR BUTTON UPDATE & /add SLOT & /addbutton ---
 async def handle_button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
     await query.answer()
@@ -359,6 +445,28 @@ async def handle_button_callback(update: Update, context: ContextTypes.DEFAULT_T
         return
 
     data = query.data
+
+    if data == "addbtn_cancel":
+        admin_states.delete_one({"admin_id": user_id})
+        await query.edit_message_text("❌ Add button cancel kar diya gaya.")
+        return
+
+    if data.startswith("addbtn_slot_"):
+        slot_key = data.replace("addbtn_slot_", "", 1)
+        matched = next((item for item in START_SLOTS if item[1] == slot_key), None)
+        if not matched:
+            return
+        _, key, label = matched
+        admin_states.update_one(
+            {"admin_id": user_id},
+            {"$set": {"mode": "ADD_BTN_TEXT", "slot_key": key, "slot_label": label}},
+            upsert=True
+        )
+        await query.edit_message_text(
+            f"✏️ **`{label}`** ke button ka **Text / Name** bhejein:\n*(Cancel karne ke liye `/cancel` likhein)*",
+            parse_mode="Markdown"
+        )
+        return
 
     if data.startswith("addslot_"):
         if data == "addslot_cancel":
@@ -454,7 +562,72 @@ async def handle_admin_messages(update: Update, context: ContextTypes.DEFAULT_TY
 
     state = admin_states.find_one({"admin_id": user_id})
 
-    # A. /add SLOT SELECTION BY TEXT
+    # A1. /addbutton SLOT SELECTION BY TEXT
+    if state and state.get("mode") == "ADD_BTN_SLOT":
+        text = msg.text.strip() if msg.text else ""
+        matched = _slot_by_key_or_num(text)
+        if not matched:
+            await msg.reply_text("⚠️ Kripya `1`, `2`, `3`, ya `4` likhein, upar button dabayein, ya `/cancel` karein.", parse_mode="Markdown")
+            return
+        _, key, label = matched
+        admin_states.update_one(
+            {"admin_id": user_id},
+            {"$set": {"mode": "ADD_BTN_TEXT", "slot_key": key, "slot_label": label}},
+            upsert=True
+        )
+        await msg.reply_text(
+            f"✏️ **`{label}`** ke button ka **Text / Name** bhejein:\n*(Cancel karne ke liye `/cancel` likhein)*",
+            parse_mode="Markdown"
+        )
+        return
+
+    # A2. /addbutton BUTTON TEXT CAPTURE
+    if state and state.get("mode") == "ADD_BTN_TEXT":
+        btn_text = msg.text.strip() if msg.text else ""
+        if not btn_text:
+            await msg.reply_text("⚠️ Kripya button ka text bhejein.")
+            return
+        admin_states.update_one(
+            {"admin_id": user_id},
+            {"$set": {"mode": "ADD_BTN_URL", "btn_text": btn_text}},
+            upsert=True
+        )
+        await msg.reply_text(
+            f"🔗 Button Text: **{btn_text}**\n\nAb button ka **Link (URL)** (`https://...`) bhejein:\n*(Cancel karne ke liye `/cancel` likhein)*",
+            parse_mode="Markdown"
+        )
+        return
+
+    # A3. /addbutton BUTTON URL CAPTURE & SAVE
+    if state and state.get("mode") == "ADD_BTN_URL":
+        btn_url = msg.text.strip() if msg.text else ""
+        if not (btn_url.startswith("http://") or btn_url.startswith("https://")):
+            await msg.reply_text("⚠️ Kripya valid URL/Link (`https://...`) bhejein.", parse_mode="Markdown")
+            return
+
+        slot_key = state.get("slot_key")
+        slot_label = state.get("slot_label", slot_key)
+        btn_text = state.get("btn_text")
+        btn_id = get_next_custom_btn_id()
+
+        custom_buttons_collection.insert_one({
+            "btn_id": btn_id,
+            "slot_key": slot_key,
+            "text": btn_text,
+            "url": btn_url
+        })
+        admin_states.delete_one({"admin_id": user_id})
+        await msg.reply_text(
+            f"✅ **Button Added!**\n\n"
+            f"🆔 Button ID: `{btn_id}`\n"
+            f"📌 Post: **{slot_label}**\n"
+            f"🔘 Text: **{btn_text}**\n"
+            f"🔗 URL: `{btn_url}`",
+            parse_mode="Markdown"
+        )
+        return
+
+    # B1. /add SLOT SELECTION BY TEXT
     if state and state.get("mode") == "ADD_SLOT_PICK":
         text = msg.text.strip() if msg.text else ""
         matched = _slot_by_key_or_num(text)
@@ -473,7 +646,7 @@ async def handle_admin_messages(update: Update, context: ContextTypes.DEFAULT_TY
         )
         return
 
-    # B. /add SLOT CONTENT CAPTURE
+    # B2. /add SLOT CONTENT CAPTURE
     if state and state.get("mode") == "ADD_SLOT_CONTENT":
         key = state.get("slot_key")
         label = state.get("slot_label", key)
@@ -681,6 +854,8 @@ async def run_bot():
     app.add_handler(CommandHandler("broadcast", broadcast_command))
     app.add_handler(CommandHandler("add", cmd_add))
     app.add_handler(CommandHandler("delete", cmd_delete))
+    app.add_handler(CommandHandler("addbutton", cmd_addbutton))
+    app.add_handler(CommandHandler("deletebutton", cmd_deletebutton))
     app.add_handler(CommandHandler("update", cmd_update))
     app.add_handler(CommandHandler("updatebutton", cmd_updatebutton))
     app.add_handler(CommandHandler("cancel", cmd_cancel))
