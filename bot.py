@@ -141,10 +141,69 @@ def get_next_custom_btn_id() -> int:
         return int(last_btn["btn_id"]) + 1
     return 1
 
-def build_slot_markup(slot_key: str, base_rows=None):
-    rows = [list(r) for r in (base_rows or [])]
-    extra_btns = get_custom_buttons_for_slot(slot_key)
-    for b in extra_btns:
+def _get_builtin_buttons_catalog(btn_links: dict, gift_start_link: str):
+    return [
+        {
+            "key": "vip_url",
+            "label": "VIP CHANNEL",
+            "slot_label": "Video Message",
+            "url": btn_links["vip_url"],
+            "button": styled_button(" VIP CHANNEL", style="primary", icon_custom_emoji_id=EMOJI_VIP, url=btn_links["vip_url"]),
+        },
+        {
+            "key": "reg_url",
+            "label": "REGISTRATION LINK",
+            "slot_label": "Video Message",
+            "url": btn_links["reg_url"],
+            "button": styled_button(" REGISTRATION LINK", style="success", icon_custom_emoji_id=EMOJI_REG, url=btn_links["reg_url"]),
+        },
+        {
+            "key": "recovery_url",
+            "label": "DM FOR LOSS RECOVERY",
+            "slot_label": "Audio Message",
+            "url": btn_links["recovery_url"],
+            "button": styled_button(" DM FOR LOSS RECOVERY", style="danger", icon_custom_emoji_id=EMOJI_RECOVERY, url=btn_links["recovery_url"]),
+        },
+        {
+            "key": "gift_url",
+            "label": "CLAIM GIFT CODE",
+            "slot_label": "Audio Message",
+            "url": gift_start_link,
+            "button": styled_button(" CLAIM GIFT CODE", style="success", icon_custom_emoji_id=EMOJI_GIFT, url=gift_start_link),
+        },
+    ]
+
+def get_all_active_post_buttons(btn_links: dict, gift_start_link: str):
+    disabled_keys = set(btn_links.get("disabled_builtin_keys") or [])
+    slot_labels = {key: label for _, key, label in START_SLOTS}
+    items = []
+
+    for item in _get_builtin_buttons_catalog(btn_links, gift_start_link):
+        if item["key"] not in disabled_keys:
+            items.append({
+                "kind": "builtin",
+                "key": item["key"],
+                "label": item["label"],
+                "slot_label": item["slot_label"],
+                "url": item["url"],
+            })
+
+    for b in get_all_custom_buttons():
+        items.append({
+            "kind": "custom",
+            "btn_id": b["btn_id"],
+            "label": b["text"],
+            "slot_label": slot_labels.get(b.get("slot_key"), b.get("slot_key")),
+            "url": b["url"],
+        })
+
+    return items
+
+def build_slot_markup(slot_key: str, builtin_items=None):
+    rows = []
+    for item in (builtin_items or []):
+        rows.append([item["button"]])
+    for b in get_custom_buttons_for_slot(slot_key):
         rows.append([InlineKeyboardButton(text=b["text"], url=b["url"])])
     return InlineKeyboardMarkup(rows) if rows else None
 
@@ -192,9 +251,15 @@ async def send_welcome_content(context: ContextTypes.DEFAULT_TYPE, user_id: int,
     try:
         cfg = get_bot_config()
         btn_links = get_button_links()
+        disabled_keys = set(btn_links.get("disabled_builtin_keys") or [])
 
         bot_info = await context.bot.get_me()
         gift_start_link = f"https://t.me/{bot_info.username}?start=claim_gift"
+        builtin_map = {
+            item["key"]: item
+            for item in _get_builtin_buttons_catalog(btn_links, gift_start_link)
+            if item["key"] not in disabled_keys
+        }
 
         # 1. Welcome Text
         welcome_text = f"👋🏻 𝐖𝐄𝐋𝐂𝐎𝐌𝐄 {first_name} ❤️‍🔥TO OUR PRIVATE SERVER 🔥\n\n"
@@ -202,15 +267,12 @@ async def send_welcome_content(context: ContextTypes.DEFAULT_TYPE, user_id: int,
 
         # 2. Video Message
         if cfg.get("video_enabled", True):
-            video_keyboard = [
-                [styled_button(" VIP CHANNEL", style="primary", icon_custom_emoji_id=EMOJI_VIP, url=btn_links["vip_url"])],
-                [styled_button(" REGISTRATION LINK", style="success", icon_custom_emoji_id=EMOJI_REG, url=btn_links["reg_url"])]
-            ]
+            video_builtins = [builtin_map[k] for k in ("vip_url", "reg_url") if k in builtin_map]
             await context.bot.copy_message(
                 chat_id=user_id,
                 from_chat_id=cfg.get("video_chat_id", DEFAULT_SOURCE_CHAT_ID),
                 message_id=int(cfg.get("video_msg_id", 6)),
-                reply_markup=build_slot_markup("video", video_keyboard)
+                reply_markup=build_slot_markup("video", video_builtins)
             )
 
         # 3. APK File
@@ -233,15 +295,12 @@ async def send_welcome_content(context: ContextTypes.DEFAULT_TYPE, user_id: int,
 
         # 5. Audio Message
         if cfg.get("audio_enabled", True):
-            audio_keyboard = [
-                [styled_button(" DM FOR LOSS RECOVERY", style="danger", icon_custom_emoji_id=EMOJI_RECOVERY, url=btn_links["recovery_url"])],
-                [styled_button(" CLAIM GIFT CODE", style="success", icon_custom_emoji_id=EMOJI_GIFT, url=gift_start_link)]
-            ]
+            audio_builtins = [builtin_map[k] for k in ("recovery_url", "gift_url") if k in builtin_map]
             await context.bot.copy_message(
                 chat_id=user_id,
                 from_chat_id=cfg.get("audio_chat_id", DEFAULT_SOURCE_CHAT_ID),
                 message_id=int(cfg.get("audio_msg_id", 12)),
-                reply_markup=build_slot_markup("audio", audio_keyboard)
+                reply_markup=build_slot_markup("audio", audio_builtins)
             )
 
     except Exception as e:
@@ -315,32 +374,46 @@ async def cmd_deletebutton(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if user_id not in ADMIN_IDS:
         return
 
-    buttons = get_all_custom_buttons()
-    if not buttons:
-        await update.message.reply_text("📭 Abhi koi custom post button add nahi hai. Naya button add karne ke liye `/addbutton` likhein.", parse_mode="Markdown")
-        return
+    btn_links = get_button_links()
+    bot_info = await context.bot.get_me()
+    gift_start_link = f"https://t.me/{bot_info.username}?start=claim_gift"
+    active_buttons = get_all_active_post_buttons(btn_links, gift_start_link)
 
-    slot_labels = {key: label for _, key, label in START_SLOTS}
+    if not active_buttons:
+        await update.message.reply_text("📭 Posts ke saath abhi koi active button nahi hai. Naya button add karne ke liye `/addbutton` likhein.", parse_mode="Markdown")
+        return
 
     if context.args:
         try:
-            target_id = int(context.args[0])
+            idx = int(context.args[0])
         except ValueError:
             await update.message.reply_text("⚠️ Kripya valid button number likhein, jaise `/deletebutton 1`.")
             return
 
-        deleted = custom_buttons_collection.find_one_and_delete({"btn_id": target_id})
-        if deleted:
-            s_label = slot_labels.get(deleted.get("slot_key"), deleted.get("slot_key"))
-            await update.message.reply_text(f"✅ Button **`{target_id}`** (`{deleted.get('text')}` — *{s_label}*) delete ho gaya hai.", parse_mode="Markdown")
+        if idx < 1 or idx > len(active_buttons):
+            await update.message.reply_text(f"⚠️ Galat number! `1` se `{len(active_buttons)}` ke beech ka number likhein.", parse_mode="Markdown")
+            return
+
+        chosen = active_buttons[idx - 1]
+        if chosen["kind"] == "builtin":
+            disabled_keys = list(dict.fromkeys((btn_links.get("disabled_builtin_keys") or []) + [chosen["key"]]))
+            btn_config_collection.update_one(
+                {"type": "btn_config"},
+                {"$set": {"type": "btn_config", "disabled_builtin_keys": disabled_keys}},
+                upsert=True
+            )
         else:
-            await update.message.reply_text(f"⚠️ Button number **`{target_id}`** nahi mila.", parse_mode="Markdown")
+            custom_buttons_collection.delete_one({"btn_id": chosen["btn_id"]})
+
+        await update.message.reply_text(
+            f"✅ Button **`{idx}`** (**{chosen['label']}** — *{chosen['slot_label']}*) delete ho gaya hai.",
+            parse_mode="Markdown"
+        )
         return
 
-    lines = ["🗑 **Saved Post Buttons List:**\n"]
-    for b in buttons:
-        s_label = slot_labels.get(b.get("slot_key"), b.get("slot_key"))
-        lines.append(f"• **`{b['btn_id']}`** — **{b['text']}** (*{s_label}*)\n  `{b['url']}`")
+    lines = ["🗑 **Posts Ke Saath Lage Buttons List:**\n"]
+    for i, b in enumerate(active_buttons, start=1):
+        lines.append(f"• **`{i}`** — **{b['label']}** (*{b['slot_label']}*)\n  `{b['url']}`")
     lines.append("\nKisi button ko delete karne ke liye likhein: `/deletebutton <number>` (jaise `/deletebutton 1`)")
     await update.message.reply_text("\n".join(lines), parse_mode="Markdown")
 
@@ -684,9 +757,11 @@ async def handle_admin_messages(update: Update, context: ContextTypes.DEFAULT_TY
             if not new_url:
                 await msg.reply_text("⚠️ Aapne koi naya Link bhejha hi nahi! Flow cancel kar diya gaya.")
             else:
+                current_btn_cfg = get_button_links()
+                disabled_keys = [k for k in (current_btn_cfg.get("disabled_builtin_keys") or []) if k != target_key]
                 btn_config_collection.update_one(
                     {"type": "btn_config"},
-                    {"$set": {"type": "btn_config", target_key: new_url}},
+                    {"$set": {"type": "btn_config", target_key: new_url, "disabled_builtin_keys": disabled_keys}},
                     upsert=True
                 )
                 await msg.reply_text("🎉 **Buttons Configuration Updated Successfully!**\nAb se naye link ke saath buttons bheje jayenge.")
