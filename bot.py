@@ -37,13 +37,24 @@ DEFAULT_SOURCE_CHAT_ID = 5785924075
 DEFAULT_CONFIG = {
     "video_chat_id": DEFAULT_SOURCE_CHAT_ID,
     "video_msg_id": 6,
+    "video_enabled": True,
     "apk_chat_id": DEFAULT_SOURCE_CHAT_ID,
     "apk_msg_id": 9214,
+    "apk_enabled": True,
     "new_post_chat_id": DEFAULT_SOURCE_CHAT_ID,
     "new_post_msg_id": 9212,
+    "new_post_enabled": True,
     "audio_chat_id": DEFAULT_SOURCE_CHAT_ID,
-    "audio_msg_id": 12
+    "audio_msg_id": 12,
+    "audio_enabled": True,
 }
+
+START_SLOTS = [
+    ("1", "video", "Video Message"),
+    ("2", "apk", "APK File"),
+    ("3", "new_post", "New Post"),
+    ("4", "audio", "Audio Message"),
+]
 
 DEFAULT_BUTTON_LINKS = {
     "vip_url": "https://t.me/+TlBymC-xLIVhYTE9",
@@ -89,25 +100,25 @@ def get_bot_config():
     try:
         config = config_collection.find_one({"type": "welcome_config"})
         if not config:
-            return DEFAULT_CONFIG
+            return DEFAULT_CONFIG.copy()
         merged = DEFAULT_CONFIG.copy()
         merged.update(config)
         return merged
     except Exception as e:
         logger.error(f"MongoDB Config Fetch Error: {e}")
-        return DEFAULT_CONFIG
+        return DEFAULT_CONFIG.copy()
 
 def get_button_links():
     try:
         config = btn_config_collection.find_one({"type": "btn_config"})
         if not config:
-            return DEFAULT_BUTTON_LINKS
+            return DEFAULT_BUTTON_LINKS.copy()
         merged = DEFAULT_BUTTON_LINKS.copy()
         merged.update(config)
         return merged
     except Exception as e:
         logger.error(f"MongoDB Button Config Fetch Error: {e}")
-        return DEFAULT_BUTTON_LINKS
+        return DEFAULT_BUTTON_LINKS.copy()
 
 # --- KEEP-ALIVE WEB SERVER ---
 class SimpleHTTPRequestHandler(BaseHTTPRequestHandler):
@@ -162,42 +173,46 @@ async def send_welcome_content(context: ContextTypes.DEFAULT_TYPE, user_id: int,
         await context.bot.send_message(chat_id=user_id, text=welcome_text)
 
         # 2. Video Message
-        video_keyboard = [
-            [styled_button(" VIP CHANNEL", style="primary", icon_custom_emoji_id=EMOJI_VIP, url=btn_links["vip_url"])],
-            [styled_button(" REGISTRATION LINK", style="success", icon_custom_emoji_id=EMOJI_REG, url=btn_links["reg_url"])]
-        ]
-        await context.bot.copy_message(
-            chat_id=user_id,
-            from_chat_id=cfg.get("video_chat_id", DEFAULT_SOURCE_CHAT_ID),
-            message_id=int(cfg.get("video_msg_id", 6)),
-            reply_markup=InlineKeyboardMarkup(video_keyboard)
-        )
+        if cfg.get("video_enabled", True):
+            video_keyboard = [
+                [styled_button(" VIP CHANNEL", style="primary", icon_custom_emoji_id=EMOJI_VIP, url=btn_links["vip_url"])],
+                [styled_button(" REGISTRATION LINK", style="success", icon_custom_emoji_id=EMOJI_REG, url=btn_links["reg_url"])]
+            ]
+            await context.bot.copy_message(
+                chat_id=user_id,
+                from_chat_id=cfg.get("video_chat_id", DEFAULT_SOURCE_CHAT_ID),
+                message_id=int(cfg.get("video_msg_id", 6)),
+                reply_markup=InlineKeyboardMarkup(video_keyboard)
+            )
 
         # 3. APK File
-        await context.bot.copy_message(
-            chat_id=user_id,
-            from_chat_id=cfg.get("apk_chat_id", DEFAULT_SOURCE_CHAT_ID),
-            message_id=int(cfg.get("apk_msg_id", 9214))
-        )
+        if cfg.get("apk_enabled", True):
+            await context.bot.copy_message(
+                chat_id=user_id,
+                from_chat_id=cfg.get("apk_chat_id", DEFAULT_SOURCE_CHAT_ID),
+                message_id=int(cfg.get("apk_msg_id", 9214))
+            )
 
         # 4. New Post
-        await context.bot.copy_message(
-            chat_id=user_id,
-            from_chat_id=cfg.get("new_post_chat_id", DEFAULT_SOURCE_CHAT_ID),
-            message_id=int(cfg.get("new_post_msg_id", 9212))
-        )
+        if cfg.get("new_post_enabled", True):
+            await context.bot.copy_message(
+                chat_id=user_id,
+                from_chat_id=cfg.get("new_post_chat_id", DEFAULT_SOURCE_CHAT_ID),
+                message_id=int(cfg.get("new_post_msg_id", 9212))
+            )
 
         # 5. Audio Message
-        audio_keyboard = [
-            [styled_button(" DM FOR LOSS RECOVERY", style="danger", icon_custom_emoji_id=EMOJI_RECOVERY, url=btn_links["recovery_url"])],
-            [styled_button(" CLAIM GIFT CODE", style="success", icon_custom_emoji_id=EMOJI_GIFT, url=gift_start_link)]
-        ]
-        await context.bot.copy_message(
-            chat_id=user_id,
-            from_chat_id=cfg.get("audio_chat_id", DEFAULT_SOURCE_CHAT_ID),
-            message_id=int(cfg.get("audio_msg_id", 12)),
-            reply_markup=InlineKeyboardMarkup(audio_keyboard)
-        )
+        if cfg.get("audio_enabled", True):
+            audio_keyboard = [
+                [styled_button(" DM FOR LOSS RECOVERY", style="danger", icon_custom_emoji_id=EMOJI_RECOVERY, url=btn_links["recovery_url"])],
+                [styled_button(" CLAIM GIFT CODE", style="success", icon_custom_emoji_id=EMOJI_GIFT, url=gift_start_link)]
+            ]
+            await context.bot.copy_message(
+                chat_id=user_id,
+                from_chat_id=cfg.get("audio_chat_id", DEFAULT_SOURCE_CHAT_ID),
+                message_id=int(cfg.get("audio_msg_id", 12)),
+                reply_markup=InlineKeyboardMarkup(audio_keyboard)
+            )
 
     except Exception as e:
         logger.error(f"Could not send welcome content to user {user_id}: {e}")
@@ -219,6 +234,82 @@ async def handle_join_request(update: Update, context: ContextTypes.DEFAULT_TYPE
     user = request.from_user
     save_user_to_mongo(user.id, user.first_name, user.username)
     await send_welcome_content(context, user.id, user.first_name)
+
+# --- HELPER FOR /start POST SLOTS ---
+def _slot_by_key_or_num(value: str):
+    cleaned = value.strip().lower()
+    for num, key, label in START_SLOTS:
+        if cleaned in (num, key):
+            return num, key, label
+    return None
+
+def _delete_start_slot_by_num(target_num: str):
+    found = _slot_by_key_or_num(target_num)
+    if not found:
+        return None, "invalid"
+    num, key, label = found
+    cfg = get_bot_config()
+    if not cfg.get(f"{key}_enabled", True):
+        return label, "already_off"
+    config_collection.update_one(
+        {"type": "welcome_config"},
+        {"$set": {"type": "welcome_config", f"{key}_enabled": False}},
+        upsert=True
+    )
+    return label, "deleted"
+
+# --- ADMIN COMMAND: /add ---
+async def cmd_add(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user_id = update.effective_user.id
+    if user_id not in ADMIN_IDS:
+        return
+
+    cfg = get_bot_config()
+    keyboard = []
+    lines = ["➕ **`/start` Post Add / Set Mode**\n\nKis post/slot ko add ya update karna hai uska number ya button chunein:\n"]
+    for num, key, label in START_SLOTS:
+        status = "ON ✅" if cfg.get(f"{key}_enabled", True) else "OFF ❌"
+        lines.append(f"• **`{num}`** — {label} (`{status}`)")
+        keyboard.append([InlineKeyboardButton(f"{num}. {label} ({status})", callback_data=f"addslot_{key}")])
+    keyboard.append([InlineKeyboardButton("❌ Cancel", callback_data="addslot_cancel")])
+
+    admin_states.update_one(
+        {"admin_id": user_id},
+        {"$set": {"mode": "ADD_SLOT_PICK"}},
+        upsert=True
+    )
+    lines.append("\n*(Number `1-4` likhein, button dabayein, ya `/cancel` karein)*")
+    await update.message.reply_text("\n".join(lines), reply_markup=InlineKeyboardMarkup(keyboard), parse_mode="Markdown")
+
+# --- ADMIN COMMAND: /delete ---
+async def cmd_delete(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user_id = update.effective_user.id
+    if user_id not in ADMIN_IDS:
+        return
+
+    if context.args:
+        label, status = _delete_start_slot_by_num(context.args[0])
+        if status == "deleted":
+            await update.message.reply_text(f"✅ **`{label}`** `/start` se delete (OFF) kar diya gaya hai. Wapas add karne ke liye `/add` use karein.", parse_mode="Markdown")
+        elif status == "already_off":
+            await update.message.reply_text(f"⚠️ **`{label}`** pehle se hi OFF/deleted hai.", parse_mode="Markdown")
+        else:
+            await update.message.reply_text("⚠️ Galat number! `/delete 1`, `/delete 2`, `/delete 3`, ya `/delete 4` likhein.")
+        return
+
+    cfg = get_bot_config()
+    active_items = [(num, key, label) for num, key, label in START_SLOTS if cfg.get(f"{key}_enabled", True)]
+
+    if not active_items:
+        await update.message.reply_text("📭 `/start` mein abhi koi active post nahi bacha. Naya post add karne ke liye `/add` likhein.")
+        return
+
+    lines = ["🗑 **`/start` Active Posts List:**\n"]
+    for num, key, label in active_items:
+        msg_id = cfg.get(f"{key}_msg_id")
+        lines.append(f"• **`{num}`** — {label} (Msg ID: `{msg_id}`)")
+    lines.append("\nKisi post ko delete karne ke liye likhein: `/delete <number>` (jaise `/delete 3`)")
+    await update.message.reply_text("\n".join(lines), parse_mode="Markdown")
 
 # --- ADMIN COMMAND: /update ---
 async def cmd_update(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -258,7 +349,7 @@ async def cmd_updatebutton(update: Update, context: ContextTypes.DEFAULT_TYPE):
         parse_mode="Markdown"
     )
 
-# --- CALLBACK QUERY HANDLER FOR BUTTON UPDATE ---
+# --- CALLBACK QUERY HANDLER FOR BUTTON UPDATE & /add SLOT ---
 async def handle_button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
     await query.answer()
@@ -268,6 +359,28 @@ async def handle_button_callback(update: Update, context: ContextTypes.DEFAULT_T
         return
 
     data = query.data
+
+    if data.startswith("addslot_"):
+        if data == "addslot_cancel":
+            admin_states.delete_one({"admin_id": user_id})
+            await query.edit_message_text("❌ Add post cancel kar diya gaya.")
+            return
+        slot_key = data.replace("addslot_", "", 1)
+        matched = next((item for item in START_SLOTS if item[1] == slot_key), None)
+        if not matched:
+            return
+        _, key, label = matched
+        admin_states.update_one(
+            {"admin_id": user_id},
+            {"$set": {"mode": "ADD_SLOT_CONTENT", "slot_key": key, "slot_label": label}},
+            upsert=True
+        )
+        await query.edit_message_text(
+            f"📩 **`{label}`** ke liye naya message/media bhejein ya forward karein:\n*(Cancel karne ke liye `/cancel` likhein)*",
+            parse_mode="Markdown"
+        )
+        return
+
     if data == "btn_cancel":
         admin_states.delete_one({"admin_id": user_id})
         await query.edit_message_text("❌ Button update cancel kar diya gaya.")
@@ -309,15 +422,19 @@ def save_updates_to_db(temp_data):
 
     update_dict["video_chat_id"] = temp_data.get("video_chat_id", current_cfg.get("video_chat_id", DEFAULT_SOURCE_CHAT_ID))
     update_dict["video_msg_id"] = temp_data.get("video_msg_id", current_cfg.get("video_msg_id", 6))
+    update_dict["video_enabled"] = current_cfg.get("video_enabled", True)
 
     update_dict["apk_chat_id"] = temp_data.get("apk_chat_id", current_cfg.get("apk_chat_id", DEFAULT_SOURCE_CHAT_ID))
     update_dict["apk_msg_id"] = temp_data.get("apk_msg_id", current_cfg.get("apk_msg_id", 9214))
+    update_dict["apk_enabled"] = current_cfg.get("apk_enabled", True)
 
     update_dict["new_post_chat_id"] = temp_data.get("new_post_chat_id", current_cfg.get("new_post_chat_id", DEFAULT_SOURCE_CHAT_ID))
     update_dict["new_post_msg_id"] = temp_data.get("new_post_msg_id", current_cfg.get("new_post_msg_id", 9212))
+    update_dict["new_post_enabled"] = current_cfg.get("new_post_enabled", True)
 
     update_dict["audio_chat_id"] = temp_data.get("audio_chat_id", current_cfg.get("audio_chat_id", DEFAULT_SOURCE_CHAT_ID))
     update_dict["audio_msg_id"] = temp_data.get("audio_msg_id", current_cfg.get("audio_msg_id", 12))
+    update_dict["audio_enabled"] = current_cfg.get("audio_enabled", True)
 
     config_collection.update_one(
         {"type": "welcome_config"},
@@ -336,6 +453,48 @@ async def handle_admin_messages(update: Update, context: ContextTypes.DEFAULT_TY
         return
 
     state = admin_states.find_one({"admin_id": user_id})
+
+    # A. /add SLOT SELECTION BY TEXT
+    if state and state.get("mode") == "ADD_SLOT_PICK":
+        text = msg.text.strip() if msg.text else ""
+        matched = _slot_by_key_or_num(text)
+        if not matched:
+            await msg.reply_text("⚠️ Kripya `1`, `2`, `3`, ya `4` likhein, upar button dabayein, ya `/cancel` karein.", parse_mode="Markdown")
+            return
+        _, key, label = matched
+        admin_states.update_one(
+            {"admin_id": user_id},
+            {"$set": {"mode": "ADD_SLOT_CONTENT", "slot_key": key, "slot_label": label}},
+            upsert=True
+        )
+        await msg.reply_text(
+            f"📩 **`{label}`** ke liye naya message/media bhejein ya forward karein:\n*(Cancel karne ke liye `/cancel` likhein)*",
+            parse_mode="Markdown"
+        )
+        return
+
+    # B. /add SLOT CONTENT CAPTURE
+    if state and state.get("mode") == "ADD_SLOT_CONTENT":
+        key = state.get("slot_key")
+        label = state.get("slot_label", key)
+        config_collection.update_one(
+            {"type": "welcome_config"},
+            {
+                "$set": {
+                    "type": "welcome_config",
+                    f"{key}_chat_id": msg.chat_id,
+                    f"{key}_msg_id": msg.message_id,
+                    f"{key}_enabled": True,
+                }
+            },
+            upsert=True
+        )
+        admin_states.delete_one({"admin_id": user_id})
+        await msg.reply_text(
+            f"✅ **`{label}`** (`/start`) mein add/update ho gaya hai! Ab `/start` karke check kar sakte hain.",
+            parse_mode="Markdown"
+        )
+        return
 
     # 1. BUTTON UPDATE FLOW
     if state and state.get("mode") == "UPDATE_BTN_FLOW":
@@ -520,6 +679,8 @@ async def run_bot():
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("stats", stats))
     app.add_handler(CommandHandler("broadcast", broadcast_command))
+    app.add_handler(CommandHandler("add", cmd_add))
+    app.add_handler(CommandHandler("delete", cmd_delete))
     app.add_handler(CommandHandler("update", cmd_update))
     app.add_handler(CommandHandler("updatebutton", cmd_updatebutton))
     app.add_handler(CommandHandler("cancel", cmd_cancel))
